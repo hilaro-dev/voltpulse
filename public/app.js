@@ -1,0 +1,825 @@
+(() => {
+  'use strict';
+
+  // -------------------------------------------------------------------------
+  // State Store
+  // -------------------------------------------------------------------------
+  const vehicles = new Map();        // asset_id -> latest enriched telemetry
+  const vehicleHistory = new Map();  // asset_id -> Array<{ timeLabel, soc, powerKw }> (max 30)
+  const vehicleMarkers = new Map();  // asset_id -> Leaflet marker
+  const chargerMarkers = new Map();  // station_id -> Leaflet marker
+
+  let chargingStations = [];
+  let alertFeedItems = [];
+  let selectedAssetId = null;
+  let activeFilter = 'ALL';
+  let currentMockMode = true;
+  let nearestChargerLine = null;
+  let telemetryChart = null;
+
+  const MAX_HISTORY_POINTS = 30;
+  const BENGALURU_CENTER = [12.9820, 77.6020];
+  const DEFAULT_ZOOM = 12;
+
+  const STATUS_COLORS = {
+    HEALTHY: '#10b981',
+    CHARGING: '#3b82f6',
+    WARNING: '#f59e0b',
+    CRITICAL: '#ef4444'
+  };
+
+  // -------------------------------------------------------------------------
+  // DOM References
+  // -------------------------------------------------------------------------
+  const elKpiFleetOnline = document.getElementById('kpi-fleet-online');
+  const elKpiAvgSoc = document.getElementById('kpi-avg-soc');
+  const elKpiActiveAlerts = document.getElementById('kpi-active-alerts');
+  const elKpiCriticalSub = document.getElementById('kpi-critical-sub');
+  const elKpiTotalRegen = document.getElementById('kpi-total-regen');
+
+  const elConnectionBadge = document.getElementById('connection-badge');
+  const elConnectionText = document.getElementById('connection-text');
+  const elModeSwitchBtn = document.getElementById('mode-switch-btn');
+
+  const elFleetCountPill = document.getElementById('fleet-count-pill');
+  const elFleetList = document.getElementById('fleet-list');
+  const elFleetFilters = document.getElementById('fleet-filters');
+
+  const elAlertFeedCount = document.getElementById('alert-feed-count');
+  const elAlertFeed = document.getElementById('alert-feed');
+  const elClearAlertsBtn = document.getElementById('clear-alerts-btn');
+
+  const elInspectorPanel = document.getElementById('inspector-panel');
+  const elCloseInspectorBtn = document.getElementById('close-inspector-btn');
+  const elResetMapBtn = document.getElementById('reset-map-btn');
+  const elFocusRouteBtn = document.getElementById('focus-route-btn');
+
+  // -------------------------------------------------------------------------
+  // Initialize Full-Screen Dark Leaflet Map Centered on Bengaluru
+  // -------------------------------------------------------------------------
+  const map = L.map('map', {
+    center: BENGALURU_CENTER,
+    zoom: DEFAULT_ZOOM,
+    zoomControl: false
+  });
+
+  L.control.zoom({ position: 'bottomright' }).addTo(map);
+
+  L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+    attribution: '&copy; OpenStreetMap contributors &copy; CARTO',
+    subdomains: 'abcd',
+    maxZoom: 19
+  }).addTo(map);
+
+  elResetMapBtn.addEventListener('click', () => {
+    map.flyTo(BENGALURU_CENTER, DEFAULT_ZOOM, { duration: 0.7 });
+  });
+
+  // -------------------------------------------------------------------------
+  // Initialize Chart.js Sparkline (SoC % & Power Draw kW over last 30 updates)
+  // -------------------------------------------------------------------------
+  function initSparklineChart() {
+    const ctx = document.getElementById('telemetry-chart').getContext('2d');
+    telemetryChart = new Chart(ctx, {
+      type: 'line',
+      data: {
+        labels: [],
+        datasets: [
+          {
+            label: 'SoC (%)',
+            data: [],
+            borderColor: '#10b981',
+            backgroundColor: 'rgba(16, 185, 129, 0.12)',
+            borderWidth: 2,
+            pointRadius: 0,
+            tension: 0.3,
+            fill: true,
+            yAxisID: 'ySoc'
+          },
+          {
+            label: 'Power (kW)',
+            data: [],
+            borderColor: '#38bdf8',
+            backgroundColor: 'rgba(56, 189, 248, 0.05)',
+            borderWidth: 1.8,
+            pointRadius: 0,
+            tension: 0.3,
+            fill: false,
+            yAxisID: 'yPower'
+          }
+        ]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        animation: false,
+        interaction: {
+          mode: 'index',
+          intersect: false
+        },
+        plugins: {
+          legend: {
+            display: true,
+            position: 'top',
+            align: 'end',
+            labels: {
+              color: '#94a3b8',
+              boxWidth: 10,
+              boxHeight: 2,
+              font: {
+                family: "'JetBrains Mono', monospace",
+                size: 10
+              }
+            }
+          },
+          tooltip: {
+            backgroundColor: 'rgba(11, 15, 23, 0.95)',
+            borderColor: 'rgba(255, 255, 255, 0.14)',
+            borderWidth: 1,
+            titleFont: { family: "'JetBrains Mono', monospace", size: 10 },
+            bodyFont: { family: "'JetBrains Mono', monospace", size: 11 }
+          }
+        },
+        scales: {
+          x: {
+            display: true,
+            grid: { color: 'rgba(255, 255, 255, 0.04)' },
+            ticks: {
+              color: '#64748b',
+              maxTicksLimit: 5,
+              font: { family: "'JetBrains Mono', monospace", size: 9 }
+            }
+          },
+          ySoc: {
+            type: 'linear',
+            position: 'left',
+            min: 0,
+            max: 100,
+            grid: { color: 'rgba(255, 255, 255, 0.05)' },
+            ticks: {
+              color: '#10b981',
+              stepSize: 25,
+              font: { family: "'JetBrains Mono', monospace", size: 9 },
+              callback: (v) => `${v}%`
+            }
+          },
+          yPower: {
+            type: 'linear',
+            position: 'right',
+            grid: { drawOnChartArea: false },
+            ticks: {
+              color: '#38bdf8',
+              maxTicksLimit: 5,
+              font: { family: "'JetBrains Mono', monospace", size: 9 },
+              callback: (v) => `${v}kW`
+            }
+          }
+        }
+      }
+    });
+  }
+
+  initSparklineChart();
+
+  // -------------------------------------------------------------------------
+  // Render Charging Station Markers on Map
+  // -------------------------------------------------------------------------
+  function renderChargingStations(stations) {
+    chargingStations = stations || [];
+    for (const st of chargingStations) {
+      if (chargerMarkers.has(st.station_id)) continue;
+
+      const iconHtml = `
+        <div class="charger-marker-pin" title="${st.name}">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
+          </svg>
+        </div>
+      `;
+
+      const icon = L.divIcon({
+        className: 'custom-charger-icon',
+        html: iconHtml,
+        iconSize: [26, 26],
+        iconAnchor: [13, 13]
+      });
+
+      const marker = L.marker([st.latitude, st.longitude], { icon }).addTo(map);
+      marker.bindTooltip(
+        `<div><strong>${st.station_id}</strong> // ${st.name}</div><div>Max Output: ${st.max_kw} kW (${st.connectors || 'CCS2'})</div>`,
+        {
+          direction: 'top',
+          offset: [0, -14],
+          className: 'voltpulse-tooltip'
+        }
+      );
+
+      chargerMarkers.set(st.station_id, marker);
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Vehicle Map Marker Creation & Smooth Updates
+  // -------------------------------------------------------------------------
+  function buildVehicleMarkerIcon(v, isSelected) {
+    const status = (v.status || 'HEALTHY').toUpperCase();
+    const color = STATUS_COLORS[status] || STATUS_COLORS.HEALTHY;
+    const shortNum = (v.asset_id || 'EV').replace('EV_', '');
+    const soc = Number(v.battery?.state_of_charge_pct ?? 0).toFixed(0);
+
+    const html = `
+      <div class="ev-marker-wrapper ${isSelected ? 'selected' : ''}" style="color: ${color}">
+        <div class="ev-marker-label">${v.asset_id} &middot; ${soc}%</div>
+        <div class="ev-marker-ring" style="background: ${color}"></div>
+        <div class="ev-marker-core" style="border-color: ${color}">
+          ${shortNum}
+        </div>
+      </div>
+    `;
+
+    return L.divIcon({
+      className: 'custom-ev-icon',
+      html,
+      iconSize: [36, 36],
+      iconAnchor: [18, 18]
+    });
+  }
+
+  function updateVehicleMarker(v) {
+    const lat = Number(v.location?.latitude);
+    const lng = Number(v.location?.longitude);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+
+    const isSelected = v.asset_id === selectedAssetId;
+    const icon = buildVehicleMarkerIcon(v, isSelected);
+
+    if (vehicleMarkers.has(v.asset_id)) {
+      const marker = vehicleMarkers.get(v.asset_id);
+      marker.setLatLng([lat, lng]);
+      marker.setIcon(icon);
+    } else {
+      const marker = L.marker([lat, lng], { icon, zIndexOffset: 500 }).addTo(map);
+      marker.on('click', () => {
+        selectVehicle(v.asset_id);
+      });
+      vehicleMarkers.set(v.asset_id, marker);
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Dashed Line Vector from Selected Vehicle to Nearest Charging Station
+  // -------------------------------------------------------------------------
+  function updateNearestChargerLine() {
+    if (!selectedAssetId || !vehicles.has(selectedAssetId)) {
+      if (nearestChargerLine) {
+        map.removeLayer(nearestChargerLine);
+        nearestChargerLine = null;
+      }
+      return;
+    }
+
+    const v = vehicles.get(selectedAssetId);
+    const charger = v.nearest_charger || v.intelligence?.nearest_charger;
+    if (!charger || !v.location) return;
+
+    const latlngs = [
+      [Number(v.location.latitude), Number(v.location.longitude)],
+      [Number(charger.latitude), Number(charger.longitude)]
+    ];
+
+    const lineColor = STATUS_COLORS[v.status] || '#a855f7';
+
+    if (nearestChargerLine) {
+      nearestChargerLine.setLatLngs(latlngs);
+      nearestChargerLine.setStyle({ color: lineColor });
+    } else {
+      nearestChargerLine = L.polyline(latlngs, {
+        color: lineColor,
+        weight: 2.5,
+        opacity: 0.9,
+        dashArray: '7, 7'
+      }).addTo(map);
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Record Vehicle History (Last 30 Samples for Sparkline)
+  // -------------------------------------------------------------------------
+  function pushVehicleHistorySample(v) {
+    const id = v.asset_id;
+    if (!vehicleHistory.has(id)) {
+      vehicleHistory.set(id, []);
+    }
+    const hist = vehicleHistory.get(id);
+    const dateObj = v.timestamp ? new Date(v.timestamp) : new Date();
+    const timeLabel = dateObj.toTimeString().slice(0, 8);
+    const soc = Number(v.battery?.state_of_charge_pct ?? 0);
+    const powerKw = Number(v.live_power_kw ?? v.intelligence?.live_power_kw ?? 0);
+
+    hist.push({ timeLabel, soc, powerKw });
+    if (hist.length > MAX_HISTORY_POINTS) {
+      hist.shift();
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Top KPI Bar Update
+  // -------------------------------------------------------------------------
+  function updateTopKpis() {
+    const list = Array.from(vehicles.values());
+    const count = list.length;
+    elKpiFleetOnline.textContent = String(count);
+
+    if (count === 0) {
+      elKpiAvgSoc.textContent = '0.0%';
+      elKpiActiveAlerts.textContent = '0';
+      elKpiCriticalSub.textContent = '0 CRIT';
+      elKpiTotalRegen.textContent = '0.00';
+      return;
+    }
+
+    let totalSoc = 0;
+    let alertVehicles = 0;
+    let criticalVehicles = 0;
+    let totalRegen = 0;
+
+    for (const v of list) {
+      totalSoc += Number(v.battery?.state_of_charge_pct ?? 0);
+      totalRegen += Number(v.energy?.regen_energy_kwh ?? 0);
+      if (v.status === 'CRITICAL') {
+        alertVehicles += 1;
+        criticalVehicles += 1;
+      } else if (v.status === 'WARNING') {
+        alertVehicles += 1;
+      }
+    }
+
+    const avgSoc = totalSoc / count;
+    elKpiAvgSoc.textContent = `${avgSoc.toFixed(1)}%`;
+    elKpiActiveAlerts.textContent = String(alertVehicles);
+    elKpiActiveAlerts.style.color =
+      criticalVehicles > 0 ? '#ef4444' : alertVehicles > 0 ? '#f59e0b' : '#f1f5f9';
+    elKpiCriticalSub.textContent = `${criticalVehicles} CRIT`;
+    elKpiTotalRegen.textContent = totalRegen.toFixed(2);
+  }
+
+  // -------------------------------------------------------------------------
+  // Connection Badge Update (KAFKA LIVE vs LOCAL SIMULATOR)
+  // -------------------------------------------------------------------------
+  function updateConnectionBadge(mode, mockMode, kafkaConnected) {
+    currentMockMode = Boolean(mockMode);
+    elConnectionBadge.classList.remove('simulator', 'kafka-live', 'kafka-connecting');
+
+    if (currentMockMode || mode === 'LOCAL SIMULATOR') {
+      elConnectionBadge.classList.add('simulator');
+      elConnectionText.textContent = 'LOCAL SIMULATOR';
+      elModeSwitchBtn.textContent = 'USE KAFKA LIVE';
+    } else {
+      if (kafkaConnected) {
+        elConnectionBadge.classList.add('kafka-live');
+        elConnectionText.textContent = 'KAFKA LIVE';
+      } else {
+        elConnectionBadge.classList.add('kafka-connecting');
+        elConnectionText.textContent = 'KAFKA LIVE (RECONNECTING)';
+      }
+      elModeSwitchBtn.textContent = 'USE SIMULATOR';
+    }
+  }
+
+  async function toggleStreamMode() {
+    try {
+      const res = await fetch('/api/mode', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mock_mode: !currentMockMode })
+      });
+      const data = await res.json();
+      updateConnectionBadge(data.mode, data.mock_mode, data.kafka_connected);
+    } catch (err) {
+      console.error('Failed to switch mode:', err);
+    }
+  }
+
+  elModeSwitchBtn.addEventListener('click', toggleStreamMode);
+  elConnectionBadge.addEventListener('click', toggleStreamMode);
+
+  // -------------------------------------------------------------------------
+  // Left Sidebar: Fleet List Rendering
+  // -------------------------------------------------------------------------
+  function renderFleetList() {
+    const sorted = Array.from(vehicles.values()).sort((a, b) =>
+      String(a.asset_id).localeCompare(String(b.asset_id))
+    );
+
+    elFleetCountPill.textContent = String(sorted.length);
+
+    const filtered = sorted.filter((v) => {
+      if (activeFilter === 'ALL') return true;
+      if (activeFilter === 'HEALTHY') return v.status === 'HEALTHY';
+      if (activeFilter === 'CHARGING') return v.status === 'CHARGING';
+      if (activeFilter === 'ALERT') return v.status === 'WARNING' || v.status === 'CRITICAL';
+      return true;
+    });
+
+    elFleetList.innerHTML = '';
+
+    for (const v of filtered) {
+      const status = (v.status || 'HEALTHY').toUpperCase();
+      const statusClass = `status-${status.toLowerCase()}`;
+      const soc = Number(v.battery?.state_of_charge_pct ?? 0);
+      const trueRange = Number(v.true_range_km ?? v.intelligence?.true_range_km ?? 0);
+      const livePower = Number(v.live_power_kw ?? v.intelligence?.live_power_kw ?? 0);
+      const liveSpeed = Number(v.live_speed_kmh ?? v.intelligence?.live_speed_kmh ?? 0);
+      const barColor = STATUS_COLORS[status] || STATUS_COLORS.HEALTHY;
+
+      const card = document.createElement('div');
+      card.className = `vehicle-card border-${status} ${
+        v.asset_id === selectedAssetId ? 'selected' : ''
+      }`;
+
+      card.innerHTML = `
+        <div class="vc-top">
+          <div class="vc-id-group">
+            <span class="vc-id mono">${v.asset_id}</span>
+            <span class="vc-model">${v.make_model || 'Electric Vehicle'}</span>
+          </div>
+          <span class="status-badge ${statusClass} mono">${status}</span>
+        </div>
+
+        <div class="vc-soc-row">
+          <div class="soc-bar-track">
+            <div class="soc-bar-fill" style="width: ${Math.min(100, Math.max(0, soc))}%; background: ${barColor}"></div>
+          </div>
+          <span class="vc-soc-text mono" style="color: ${barColor}">${soc.toFixed(1)}%</span>
+        </div>
+
+        <div class="vc-bottom mono">
+          <span class="vc-metric-pair">TRUE RANGE: <strong>${trueRange.toFixed(1)} km</strong></span>
+          <span class="vc-metric-pair">${
+            v.charging?.is_charging
+              ? `CHG: <strong>${Math.abs(livePower).toFixed(1)} kW</strong>`
+              : `${liveSpeed.toFixed(0)} km/h &middot; ${livePower.toFixed(1)} kW`
+          }</span>
+        </div>
+      `;
+
+      card.addEventListener('click', () => {
+        selectVehicle(v.asset_id);
+      });
+
+      elFleetList.appendChild(card);
+    }
+  }
+
+  // Filter Pills Click Handler
+  elFleetFilters.addEventListener('click', (e) => {
+    const btn = e.target.closest('.filter-pill');
+    if (!btn) return;
+    activeFilter = btn.dataset.filter || 'ALL';
+    for (const pill of elFleetFilters.querySelectorAll('.filter-pill')) {
+      pill.classList.toggle('active', pill === btn);
+    }
+    renderFleetList();
+  });
+
+  // -------------------------------------------------------------------------
+  // Left Sidebar: Real-Time Alert Feed Rendering
+  // -------------------------------------------------------------------------
+  function ingestAlertsFromTelemetry(v) {
+    const alerts = v.alerts || v.intelligence?.alerts || [];
+    if (!alerts.length) return;
+
+    const now = Date.now();
+    let changed = false;
+
+    for (const item of alerts) {
+      const isDup = alertFeedItems.some(
+        (existing) =>
+          existing.asset_id === v.asset_id &&
+          existing.code === item.code &&
+          now - existing.created_at_ms < 8000
+      );
+      if (!isDup) {
+        alertFeedItems.unshift({
+          id: `${v.asset_id}_${item.code}_${now}`,
+          asset_id: v.asset_id,
+          make_model: v.make_model,
+          level: item.level,
+          code: item.code,
+          message: item.message,
+          timestamp: v.timestamp,
+          created_at_ms: now
+        });
+        changed = true;
+      }
+    }
+
+    if (alertFeedItems.length > 50) {
+      alertFeedItems.length = 50;
+    }
+
+    if (changed) {
+      renderAlertFeed();
+    }
+  }
+
+  function renderAlertFeed() {
+    elAlertFeedCount.textContent = String(alertFeedItems.length);
+
+    if (alertFeedItems.length === 0) {
+      elAlertFeed.innerHTML = `<div class="empty-state">No active thermal, SoC, or cell imbalance alerts in buffer.</div>`;
+      return;
+    }
+
+    elAlertFeed.innerHTML = '';
+    for (const item of alertFeedItems) {
+      const timeStr = item.timestamp
+        ? new Date(item.timestamp).toTimeString().slice(0, 8)
+        : '';
+      const row = document.createElement('div');
+      row.className = `alert-item alert-${item.level}`;
+      row.innerHTML = `
+        <div class="alert-item-top mono">
+          <span class="alert-asset">${item.asset_id} // ${item.make_model || ''}</span>
+          <span class="alert-level-tag ${item.level}">${item.level}</span>
+        </div>
+        <div class="alert-msg">${item.message}</div>
+        <div class="alert-time mono">${timeStr} &middot; ${item.code}</div>
+      `;
+      row.addEventListener('click', () => {
+        selectVehicle(item.asset_id);
+      });
+      elAlertFeed.appendChild(row);
+    }
+  }
+
+  elClearAlertsBtn.addEventListener('click', () => {
+    alertFeedItems = [];
+    renderAlertFeed();
+  });
+
+  // -------------------------------------------------------------------------
+  // Right Slide-Over Inspector Panel
+  // -------------------------------------------------------------------------
+  function selectVehicle(assetId) {
+    selectedAssetId = assetId;
+    elInspectorPanel.classList.add('open');
+    elInspectorPanel.setAttribute('aria-hidden', 'false');
+
+    // Refresh markers to highlight selected vehicle
+    for (const v of vehicles.values()) {
+      updateVehicleMarker(v);
+    }
+    renderFleetList();
+    updateInspectorPanel();
+    updateNearestChargerLine();
+
+    const v = vehicles.get(assetId);
+    if (v && v.location) {
+      map.panTo([Number(v.location.latitude), Number(v.location.longitude)], {
+        animate: true,
+        duration: 0.4
+      });
+    }
+  }
+
+  function closeInspector() {
+    selectedAssetId = null;
+    elInspectorPanel.classList.remove('open');
+    elInspectorPanel.setAttribute('aria-hidden', 'true');
+    if (nearestChargerLine) {
+      map.removeLayer(nearestChargerLine);
+      nearestChargerLine = null;
+    }
+    for (const v of vehicles.values()) {
+      updateVehicleMarker(v);
+    }
+    renderFleetList();
+  }
+
+  elCloseInspectorBtn.addEventListener('click', closeInspector);
+
+  elFocusRouteBtn.addEventListener('click', () => {
+    if (!selectedAssetId || !vehicles.has(selectedAssetId)) return;
+    const v = vehicles.get(selectedAssetId);
+    const charger = v.nearest_charger || v.intelligence?.nearest_charger;
+    if (!v.location || !charger) return;
+
+    const bounds = L.latLngBounds(
+      [Number(v.location.latitude), Number(v.location.longitude)],
+      [Number(charger.latitude), Number(charger.longitude)]
+    );
+    map.fitBounds(bounds.pad(0.35), { animate: true, duration: 0.6 });
+  });
+
+  function updateInspectorPanel() {
+    if (!selectedAssetId || !vehicles.has(selectedAssetId)) return;
+
+    const v = vehicles.get(selectedAssetId);
+    const bat = v.battery || {};
+    const cool = v.cooling || {};
+    const chg = v.charging || {};
+    const eng = v.energy || {};
+    const intel = v.intelligence || {};
+
+    const status = (v.status || 'HEALTHY').toUpperCase();
+    const statusClass = `status-${status.toLowerCase()}`;
+
+    // Header
+    document.getElementById('insp-asset-id').textContent = v.asset_id;
+    const badgeEl = document.getElementById('insp-status-badge');
+    badgeEl.textContent = status;
+    badgeEl.className = `status-badge ${statusClass} mono`;
+
+    document.getElementById('insp-make-model').textContent = v.make_model || 'Electric Car';
+    document.getElementById('insp-device-id').textContent = v.device_id || 'BMS_UNIT';
+    document.getElementById('insp-odometer').textContent = `${Number(v.odometer_km ?? 0).toLocaleString('en-IN', {
+      minimumFractionDigits: 1,
+      maximumFractionDigits: 1
+    })} km`;
+
+    // Active alerts banner inside inspector
+    const alertsBox = document.getElementById('insp-alerts-box');
+    const alerts = v.alerts || intel.alerts || [];
+    if (alerts.length > 0) {
+      alertsBox.classList.remove('hidden');
+      alertsBox.innerHTML = alerts
+        .map((a) => `<div class="mono"><strong>[${a.level}]</strong> ${a.message}</div>`)
+        .join('');
+    } else {
+      alertsBox.classList.add('hidden');
+      alertsBox.innerHTML = '';
+    }
+
+    // 1. Static Range vs True Physics Range
+    const staticRange = Number(v.static_range_km ?? intel.static_range_km ?? 0);
+    const trueRange = Number(v.true_range_km ?? intel.true_range_km ?? 0);
+    const rangeDelta = Number((trueRange - staticRange).toFixed(1));
+    const maxScaleKm = Math.max(350, staticRange * 1.15);
+
+    document.getElementById('insp-static-range').textContent = staticRange.toFixed(1);
+    document.getElementById('insp-true-range').textContent = trueRange.toFixed(1);
+
+    const deltaEl = document.getElementById('insp-range-delta');
+    deltaEl.textContent = `${rangeDelta >= 0 ? '+' : ''}${rangeDelta.toFixed(1)} km`;
+    deltaEl.style.color = rangeDelta < -15 ? '#f59e0b' : '#94a3b8';
+
+    document.getElementById('insp-static-bar').style.width = `${Math.min(
+      100,
+      (staticRange / maxScaleKm) * 100
+    )}%`;
+    document.getElementById('insp-true-bar').style.width = `${Math.min(
+      100,
+      (trueRange / maxScaleKm) * 100
+    )}%`;
+
+    const factors = intel.physics_factors || {
+      soh_factor: (Number(bat.state_of_health_pct ?? 95) / 100).toFixed(2),
+      power_factor: 1.0,
+      thermal_factor: 1.0
+    };
+    document.getElementById('insp-factor-soh').textContent = `${Number(factors.soh_factor).toFixed(2)}x`;
+    document.getElementById('insp-factor-power').textContent = `${Number(factors.power_factor).toFixed(2)}x`;
+    document.getElementById('insp-factor-temp').textContent = `${Number(factors.thermal_factor).toFixed(2)}x`;
+    document.getElementById('insp-efficiency').textContent = `${Number(
+      intel.efficiency_km_per_kwh ?? 6.2
+    ).toFixed(2)} km/kWh`;
+
+    // 2. Sparkline Chart Update
+    const liveSpeed = Number(v.live_speed_kmh ?? intel.live_speed_kmh ?? 0);
+    const livePower = Number(v.live_power_kw ?? intel.live_power_kw ?? 0);
+    document.getElementById('insp-live-speed').textContent = `${liveSpeed.toFixed(1)} km/h`;
+    document.getElementById('insp-pack-power').textContent = `${livePower >= 0 ? '+' : ''}${livePower.toFixed(2)} kW`;
+
+    const hist = vehicleHistory.get(v.asset_id) || [];
+    if (telemetryChart) {
+      telemetryChart.data.labels = hist.map((h) => h.timeLabel);
+      telemetryChart.data.datasets[0].data = hist.map((h) => h.soc);
+      telemetryChart.data.datasets[1].data = hist.map((h) => h.powerKw);
+      telemetryChart.update('none');
+    }
+
+    // 3. BMS Health Grid
+    const soh = Number(bat.state_of_health_pct ?? 0);
+    const cap = Number(bat.battery_capacity_kwh ?? 0);
+    const tempAvg = Number(bat.battery_temp_avg_c ?? 0);
+    const tempMax = Number(bat.battery_temp_max_c ?? 0);
+    const tempMin = Number(bat.battery_temp_min_c ?? 0);
+    const imbalanceMv = Number(v.cell_imbalance_mv ?? intel.cell_imbalance_mv ?? 0);
+    const cellMin = Number(bat.cell_voltage_min ?? 0);
+    const cellMax = Number(bat.cell_voltage_max ?? 0);
+    const coolingDelta = Number(v.cooling_delta_c ?? intel.cooling_delta_c ?? 0);
+    const coolantIn = Number(cool.battery_coolant_inlet_temp_c ?? 0);
+    const coolantOut = Number(cool.battery_coolant_outlet_temp_c ?? 0);
+
+    document.getElementById('insp-soh').textContent = `${soh.toFixed(1)}%`;
+    document.getElementById('insp-capacity').textContent = `Cap: ${cap.toFixed(1)} kWh`;
+
+    const elTemp = document.getElementById('insp-temp');
+    elTemp.textContent = `${tempAvg.toFixed(1)}°C / ${tempMax.toFixed(1)}°C`;
+    elTemp.style.color = tempMax >= 48 ? '#ef4444' : tempMax >= 43 ? '#f59e0b' : '#f1f5f9';
+    document.getElementById('insp-temp-min').textContent = `Min: ${tempMin.toFixed(1)}°C`;
+
+    const elImbalance = document.getElementById('insp-imbalance');
+    elImbalance.textContent = `${imbalanceMv.toFixed(1)} mV`;
+    elImbalance.style.color = imbalanceMv >= 60 ? '#ef4444' : imbalanceMv >= 45 ? '#f59e0b' : '#f1f5f9';
+    document.getElementById('insp-cell-voltages').textContent = `${cellMin.toFixed(3)}V – ${cellMax.toFixed(3)}V`;
+
+    document.getElementById('insp-cooling-delta').textContent = `${coolingDelta >= 0 ? '+' : ''}${coolingDelta.toFixed(2)}°C`;
+    document.getElementById('insp-coolant-in-out').textContent = `In ${coolantIn.toFixed(1)}°C / Out ${coolantOut.toFixed(1)}°C`;
+
+    document.getElementById('insp-cycles').textContent = String(bat.battery_cycle_count ?? 0);
+    document.getElementById('insp-lifetime-energy').textContent = `${Number(
+      bat.energy_charged_kwh ?? 0
+    ).toFixed(1)} kWh Chg`;
+
+    document.getElementById('insp-regen').textContent = `${Number(eng.regen_energy_kwh ?? 0).toFixed(2)} kWh`;
+    document.getElementById('insp-voltage-current').textContent = `${Number(
+      bat.battery_voltage ?? 0
+    ).toFixed(1)}V @ ${Number(bat.battery_current_amp ?? 0).toFixed(1)}A`;
+
+    // 4. Nearest Charging Station Card
+    const nearest = v.nearest_charger || intel.nearest_charger;
+    if (nearest) {
+      document.getElementById('insp-charger-id').textContent = nearest.station_id;
+      document.getElementById('insp-charger-name').textContent = nearest.name;
+      document.getElementById('insp-charger-meta').textContent = `${nearest.max_kw} kW Max // ${
+        nearest.area || 'Bengaluru'
+      }`;
+      document.getElementById('insp-charger-dist').textContent = `${Number(
+        nearest.distance_km ?? 0
+      ).toFixed(2)} km`;
+
+      const arrivalSoc = Number(nearest.estimated_arrival_soc_pct ?? 0);
+      const arrivalEl = document.getElementById('insp-charger-arrival-soc');
+      arrivalEl.textContent = `${arrivalSoc.toFixed(1)}%`;
+      arrivalEl.style.color = arrivalSoc <= 12 ? '#ef4444' : arrivalSoc <= 22 ? '#f59e0b' : '#10b981';
+    }
+
+    document.getElementById('insp-connector-status').textContent = String(
+      chg.charging_connector_status || 'disconnected'
+    ).toUpperCase();
+  }
+
+  // -------------------------------------------------------------------------
+  // WebSocket Client with Automatic Reconnect
+  // -------------------------------------------------------------------------
+  function connectWebSocket() {
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsUrl = `${protocol}//${window.location.host}`;
+    const ws = new WebSocket(wsUrl);
+
+    ws.addEventListener('message', (event) => {
+      try {
+        const msg = JSON.parse(event.data);
+
+        if (msg.type === 'init') {
+          updateConnectionBadge(msg.mode, msg.mock_mode, msg.kafka_connected);
+          renderChargingStations(msg.charging_stations || []);
+
+          if (Array.isArray(msg.alerts)) {
+            alertFeedItems = msg.alerts;
+            renderAlertFeed();
+          }
+
+          if (Array.isArray(msg.vehicles)) {
+            for (const v of msg.vehicles) {
+              vehicles.set(v.asset_id, v);
+              pushVehicleHistorySample(v);
+              updateVehicleMarker(v);
+            }
+            updateTopKpis();
+            renderFleetList();
+            // Auto-select EV_041 on initial load so the user sees the inspector & charger route right away
+            if (!selectedAssetId && vehicles.has('EV_041')) {
+              selectVehicle('EV_041');
+            }
+          }
+        } else if (msg.type === 'telemetry' && msg.data) {
+          const v = msg.data;
+          vehicles.set(v.asset_id, v);
+          pushVehicleHistorySample(v);
+          updateVehicleMarker(v);
+          ingestAlertsFromTelemetry(v);
+          updateTopKpis();
+          renderFleetList();
+
+          if (selectedAssetId === v.asset_id) {
+            updateInspectorPanel();
+            updateNearestChargerLine();
+          }
+        } else if (msg.type === 'mode_status') {
+          updateConnectionBadge(msg.mode, msg.mock_mode, msg.kafka_connected);
+        }
+      } catch (err) {
+        console.error('WebSocket message parse error:', err);
+      }
+    });
+
+    ws.addEventListener('close', () => {
+      setTimeout(connectWebSocket, 2000);
+    });
+  }
+
+  connectWebSocket();
+})();

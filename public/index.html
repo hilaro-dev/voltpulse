@@ -1,0 +1,339 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VoltPulse — Real-Time EV Battery & Charging Intelligence</title>
+
+  <!-- Google Fonts: Inter & JetBrains Mono -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap"
+    rel="stylesheet"
+  />
+
+  <!-- Leaflet CSS -->
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="
+    crossorigin=""
+  />
+
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- TOP KPI BAR -->
+    <header class="topbar">
+      <div class="brand-block">
+        <div class="brand-icon" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <div class="brand-title">VOLTPULSE</div>
+          <div class="brand-subtitle">EV TELEMETRY &amp; BMS INTELLIGENCE // BENGALURU</div>
+        </div>
+      </div>
+
+      <div class="kpi-strip">
+        <div class="kpi-card">
+          <span class="kpi-label">FLEET ONLINE</span>
+          <div class="kpi-value-row">
+            <span class="kpi-value mono" id="kpi-fleet-online">0</span>
+            <span class="kpi-unit">UNITS</span>
+          </div>
+        </div>
+
+        <div class="kpi-card">
+          <span class="kpi-label">AVERAGE SOC</span>
+          <div class="kpi-value-row">
+            <span class="kpi-value mono" id="kpi-avg-soc">0.0%</span>
+          </div>
+        </div>
+
+        <div class="kpi-card">
+          <span class="kpi-label">ACTIVE ALERTS</span>
+          <div class="kpi-value-row">
+            <span class="kpi-value mono" id="kpi-active-alerts">0</span>
+            <span class="kpi-unit" id="kpi-critical-sub">0 CRIT</span>
+          </div>
+        </div>
+
+        <div class="kpi-card">
+          <span class="kpi-label">TOTAL REGEN ENERGY</span>
+          <div class="kpi-value-row">
+            <span class="kpi-value mono" id="kpi-total-regen">0.00</span>
+            <span class="kpi-unit">kWh</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="connection-block">
+        <div class="connection-badge simulator" id="connection-badge" title="Click to toggle between Local Simulator and Kafka Live mode">
+          <span class="pulse-dot" id="connection-dot"></span>
+          <span class="connection-text mono" id="connection-text">LOCAL SIMULATOR</span>
+        </div>
+        <button class="mode-switch-btn mono" id="mode-switch-btn" type="button" title="Switch data stream source">
+          SWITCH SOURCE
+        </button>
+      </div>
+    </header>
+
+    <!-- MAIN WORKSPACE -->
+    <div class="workspace">
+      <!-- FULL-SCREEN DARK MAP -->
+      <main class="map-stage">
+        <div id="map" class="map-canvas"></div>
+
+        <!-- Map Legend Overlay -->
+        <div class="map-legend">
+          <div class="legend-item">
+            <span class="legend-swatch status-healthy"></span>
+            <span>HEALTHY</span>
+          </div>
+          <div class="legend-item">
+            <span class="legend-swatch status-charging"></span>
+            <span>CHARGING</span>
+          </div>
+          <div class="legend-item">
+            <span class="legend-swatch status-warning"></span>
+            <span>WARNING</span>
+          </div>
+          <div class="legend-item">
+            <span class="legend-swatch status-critical"></span>
+            <span>CRITICAL</span>
+          </div>
+          <div class="legend-divider"></div>
+          <div class="legend-item">
+            <span class="legend-swatch charger-swatch"></span>
+            <span>DC CHARGER (5)</span>
+          </div>
+          <button class="map-reset-btn mono" id="reset-map-btn" type="button">
+            FIT BENGALURU
+          </button>
+        </div>
+      </main>
+
+      <!-- LEFT SIDEBAR: FLEET LIST & LIVE ALERT FEED -->
+      <aside class="left-sidebar">
+        <section class="sidebar-section fleet-section">
+          <div class="section-header">
+            <div class="section-title-group">
+              <h2 class="section-title">ACTIVE FLEET</h2>
+              <span class="section-count mono" id="fleet-count-pill">0</span>
+            </div>
+            <div class="filter-pills" id="fleet-filters">
+              <button type="button" class="filter-pill active" data-filter="ALL">ALL</button>
+              <button type="button" class="filter-pill" data-filter="HEALTHY">OK</button>
+              <button type="button" class="filter-pill" data-filter="CHARGING">CHG</button>
+              <button type="button" class="filter-pill" data-filter="ALERT">ALERTS</button>
+            </div>
+          </div>
+
+          <div class="fleet-list" id="fleet-list">
+            <!-- Dynamically populated vehicle cards -->
+          </div>
+        </section>
+
+        <section class="sidebar-section alert-section">
+          <div class="section-header">
+            <div class="section-title-group">
+              <h2 class="section-title">LIVE TELEMETRY ALERT FEED</h2>
+              <span class="section-count mono alert-count" id="alert-feed-count">0</span>
+            </div>
+            <button type="button" class="clear-btn mono" id="clear-alerts-btn">CLEAR</button>
+          </div>
+
+          <div class="alert-feed" id="alert-feed">
+            <div class="empty-state">Monitoring BMS streams for thermal, SoC, and cell anomalies...</div>
+          </div>
+        </section>
+      </aside>
+
+      <!-- RIGHT SLIDE-OVER INSPECTOR PANEL -->
+      <aside class="inspector-panel" id="inspector-panel" aria-hidden="true">
+        <div class="inspector-header">
+          <div>
+            <div class="inspector-id-row">
+              <h2 class="inspector-asset-id mono" id="insp-asset-id">EV_041</h2>
+              <span class="status-badge status-healthy mono" id="insp-status-badge">HEALTHY</span>
+            </div>
+            <div class="inspector-sub-row">
+              <span id="insp-make-model">Tata Nexon EV</span>
+              <span class="dot-sep">/</span>
+              <span class="mono" id="insp-device-id">BMS_041</span>
+              <span class="dot-sep">/</span>
+              <span class="mono" id="insp-odometer">32,450.2 km</span>
+            </div>
+          </div>
+          <button type="button" class="close-inspector-btn" id="close-inspector-btn" aria-label="Close inspector">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+              <line x1="18" y1="6" x2="6" y2="18"></line>
+              <line x1="6" y1="6" x2="18" y2="18"></line>
+            </svg>
+          </button>
+        </div>
+
+        <div class="inspector-body">
+          <!-- Active Alerts Banner for this Vehicle (hidden when Healthy/Charging) -->
+          <div class="inspector-alerts-box hidden" id="insp-alerts-box"></div>
+
+          <!-- 1. STATIC RANGE VS TRUE PHYSICS-ADJUSTED RANGE -->
+          <div class="insp-card">
+            <div class="insp-card-header">
+              <span class="insp-card-title">RANGE INTELLIGENCE // STATIC VS. PHYSICS-ADJUSTED</span>
+              <span class="insp-delta-pill mono" id="insp-range-delta">-0.0 km</span>
+            </div>
+
+            <div class="range-comparison-grid">
+              <div class="range-metric">
+                <span class="range-label">STATIC RANGE (IDEAL)</span>
+                <div class="range-val-row">
+                  <span class="range-val mono" id="insp-static-range">0.0</span>
+                  <span class="range-unit">km</span>
+                </div>
+                <div class="range-bar-track">
+                  <div class="range-bar-fill static-fill" id="insp-static-bar" style="width: 75%"></div>
+                </div>
+              </div>
+
+              <div class="range-metric">
+                <span class="range-label">TRUE PHYSICS RANGE</span>
+                <div class="range-val-row">
+                  <span class="range-val mono highlight-val" id="insp-true-range">0.0</span>
+                  <span class="range-unit">km</span>
+                </div>
+                <div class="range-bar-track">
+                  <div class="range-bar-fill true-fill" id="insp-true-bar" style="width: 70%"></div>
+                </div>
+              </div>
+            </div>
+
+            <div class="physics-factors-row">
+              <div class="factor-chip">
+                <span class="factor-name">SoH FACTOR</span>
+                <span class="factor-val mono" id="insp-factor-soh">0.96x</span>
+              </div>
+              <div class="factor-chip">
+                <span class="factor-name">LOAD FACTOR</span>
+                <span class="factor-val mono" id="insp-factor-power">1.00x</span>
+              </div>
+              <div class="factor-chip">
+                <span class="factor-name">THERMAL FACTOR</span>
+                <span class="factor-val mono" id="insp-factor-temp">0.98x</span>
+              </div>
+              <div class="factor-chip">
+                <span class="factor-name">EFFICIENCY</span>
+                <span class="factor-val mono" id="insp-efficiency">6.2 km/kWh</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- 2. LIVE SPARKLINE CHART (LAST 30 UPDATES: SOC % & POWER DRAW kW) -->
+          <div class="insp-card">
+            <div class="insp-card-header">
+              <span class="insp-card-title">REAL-TIME TELEMETRY // SOC (%) &amp; POWER (kW) [30 SAMPLES]</span>
+              <span class="insp-sub-tag mono" id="insp-live-speed">0.0 km/h</span>
+            </div>
+            <div class="chart-container">
+              <canvas id="telemetry-chart"></canvas>
+            </div>
+          </div>
+
+          <!-- 3. BMS HEALTH & THERMAL DIAGNOSTICS GRID -->
+          <div class="insp-card">
+            <div class="insp-card-header">
+              <span class="insp-card-title">BMS HEALTH &amp; PACK DIAGNOSTICS</span>
+              <span class="insp-sub-tag mono" id="insp-pack-power">0.00 kW</span>
+            </div>
+
+            <div class="bms-grid">
+              <div class="bms-cell">
+                <span class="bms-label">STATE OF HEALTH (SoH)</span>
+                <span class="bms-value mono" id="insp-soh">96.0%</span>
+                <span class="bms-sub mono" id="insp-capacity">Cap: 40.5 kWh</span>
+              </div>
+
+              <div class="bms-cell">
+                <span class="bms-label">BATTERY TEMP (AVG / MAX)</span>
+                <span class="bms-value mono" id="insp-temp">37.0°C / 40.0°C</span>
+                <span class="bms-sub mono" id="insp-temp-min">Min: 34.0°C</span>
+              </div>
+
+              <div class="bms-cell">
+                <span class="bms-label">CELL VOLTAGE IMBALANCE</span>
+                <span class="bms-value mono" id="insp-imbalance">24.0 mV</span>
+                <span class="bms-sub mono" id="insp-cell-voltages">3.450V – 3.474V</span>
+              </div>
+
+              <div class="bms-cell">
+                <span class="bms-label">THERMAL COOLING DELTA</span>
+                <span class="bms-value mono" id="insp-cooling-delta">+4.30°C</span>
+                <span class="bms-sub mono" id="insp-coolant-in-out">In 28.5°C / Out 32.8°C</span>
+              </div>
+
+              <div class="bms-cell">
+                <span class="bms-label">BATTERY CYCLE COUNT</span>
+                <span class="bms-value mono" id="insp-cycles">486</span>
+                <span class="bms-sub mono" id="insp-lifetime-energy">1250.5 kWh Chg</span>
+              </div>
+
+              <div class="bms-cell">
+                <span class="bms-label">REGEN ENERGY CAPTURED</span>
+                <span class="bms-value mono" id="insp-regen">2.40 kWh</span>
+                <span class="bms-sub mono" id="insp-voltage-current">363.3V @ 28.5A</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- 4. NEAREST CHARGING STATION ROUTING CARD -->
+          <div class="insp-card charger-routing-card">
+            <div class="insp-card-header">
+              <span class="insp-card-title">NEAREST CHARGING STATION // HAVERSINE VECTOR</span>
+              <span class="charger-id-badge mono" id="insp-charger-id">CHARGER_001</span>
+            </div>
+
+            <div class="charger-card-main">
+              <div class="charger-info">
+                <div class="charger-name" id="insp-charger-name">Indiranagar HyperCharge Hub</div>
+                <div class="charger-meta mono" id="insp-charger-meta">150 kW Max // CCS2 / Dual DC</div>
+              </div>
+              <button type="button" class="focus-route-btn mono" id="focus-route-btn">
+                SHOW VECTOR
+              </button>
+            </div>
+
+            <div class="charger-metrics-row">
+              <div class="charger-stat">
+                <span class="charger-stat-label">HAVERSINE DISTANCE</span>
+                <span class="charger-stat-val mono" id="insp-charger-dist">0.00 km</span>
+              </div>
+              <div class="charger-stat">
+                <span class="charger-stat-label">EST. ARRIVAL SOC</span>
+                <span class="charger-stat-val mono" id="insp-charger-arrival-soc">0.0%</span>
+              </div>
+              <div class="charger-stat">
+                <span class="charger-stat-label">CONNECTOR STATUS</span>
+                <span class="charger-stat-val mono" id="insp-connector-status">DISCONNECTED</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <!-- Leaflet JS & Chart.js -->
+  <script
+    src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+    integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
+    crossorigin=""
+  ></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>
