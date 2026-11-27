@@ -252,7 +252,15 @@ body {
 .map-canvas {
   width: 100%;
   height: 100%;
-  background: #06090e;
+  background: #0d1117;
+}
+
+.leaflet-container {
+  background: #0d1117;
+}
+
+.leaflet-tile-pane {
+  filter: invert(100%) hue-rotate(180deg) brightness(95%) contrast(90%);
 }
 
 /* Dark theme adjustments for Leaflet controls */
