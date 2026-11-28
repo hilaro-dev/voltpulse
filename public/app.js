@@ -71,9 +71,26 @@
     };
   }
 
+  function recordIncomingVehicle(v) {
+    if (!v || !v.asset_id) return;
+    const prevVehicle = vehicles.get(v.asset_id);
+    const prevSoc = prevVehicle
+      ? Number(prevVehicle.battery?.state_of_charge_pct)
+      : undefined;
+    v._prevSoc = Number.isFinite(prevSoc) ? prevSoc : undefined;
+    vehicles.set(v.asset_id, v);
+  }
+
   function evaluateBatteryCharge(v) {
     const soc = Number(v?.battery?.state_of_charge_pct ?? 0);
-    const isCharging = Boolean(v?.charging?.is_charging);
+    const rawIsCharging = v?.charging?.is_charging === true;
+    const liveSpeedKmh = Number(
+      v?.live_speed_kmh ?? v?.intelligence?.live_speed_kmh ?? 0
+    );
+    const isStationary = liveSpeedKmh <= 2;
+    const socNotDecreased =
+      v?._prevSoc === undefined || soc >= v._prevSoc;
+    const isCharging = rawIsCharging && isStationary && socNotDecreased;
 
     let color = '#10b981'; // Green when SoC > 25%
     if (soc <= 15) {
@@ -362,6 +379,7 @@
 
   // -------------------------------------------------------------------------
   // Dashed Line Vector from Selected Vehicle to Nearest Charging Station
+  // Only drawn when the vehicle is NOT charging and has low battery (SoC <= 25%)
   // -------------------------------------------------------------------------
   function updateNearestChargerLine() {
     if (!selectedAssetId || !vehicles.has(selectedAssetId)) {
@@ -373,16 +391,24 @@
     }
 
     const v = vehicles.get(selectedAssetId);
+    const charge = evaluateBatteryCharge(v);
     const charger = v.nearest_charger || v.intelligence?.nearest_charger;
-    if (!charger || !v.location) return;
+
+    // Only draw dashed line when vehicle is NOT charging and has low SoC (<= 25%)
+    if (charge.isCharging || charge.soc > 25 || !charger || !v.location) {
+      if (nearestChargerLine) {
+        map.removeLayer(nearestChargerLine);
+        nearestChargerLine = null;
+      }
+      return;
+    }
 
     const latlngs = [
       [Number(v.location.latitude), Number(v.location.longitude)],
       [Number(charger.latitude), Number(charger.longitude)]
     ];
 
-    const bms = evaluateBmsHealth(v);
-    const lineColor = bms.color || '#a855f7';
+    const lineColor = charge.color || '#f59e0b';
 
     if (nearestChargerLine) {
       nearestChargerLine.setLatLngs(latlngs);
@@ -596,39 +622,112 @@
   });
 
   // -------------------------------------------------------------------------
-  // Left Sidebar: Real-Time Alert Feed Rendering
+  // Left Sidebar: Real-Time Alert Feed (BMS Safety Faults Only, Deduplicated)
   // -------------------------------------------------------------------------
-  function ingestAlertsFromTelemetry(v) {
-    const alerts = v.alerts || v.intelligence?.alerts || [];
-    if (!alerts.length) return;
+  function isSocAlert(item) {
+    if (!item) return true;
+    const code = String(item.code || '').toUpperCase();
+    const msg = String(item.message || '').toUpperCase();
+    return (
+      code === 'LOW_SOC_WARNING' ||
+      code === 'LOW_SOC_CRITICAL' ||
+      code.includes('SOC') ||
+      msg.includes('SOC') ||
+      msg.includes('STATE OF CHARGE')
+    );
+  }
 
-    const now = Date.now();
-    let changed = false;
+  function extractBmsSafetyAlerts(v) {
+    const bms = evaluateBmsHealth(v);
+    const rawAlerts = (v?.alerts || v?.intelligence?.alerts || []).filter(
+      (a) => !isSocAlert(a)
+    );
 
-    for (const item of alerts) {
-      const isDup = alertFeedItems.some(
-        (existing) =>
-          existing.asset_id === v.asset_id &&
-          existing.code === item.code &&
-          now - existing.created_at_ms < 8000
-      );
-      if (!isDup) {
-        alertFeedItems.unshift({
-          id: `${v.asset_id}_${item.code}_${now}`,
-          asset_id: v.asset_id,
-          make_model: v.make_model,
-          level: item.level,
-          code: item.code,
-          message: item.message,
-          timestamp: v.timestamp,
-          created_at_ms: now
-        });
-        changed = true;
-      }
+    const byCode = new Map();
+    for (const a of rawAlerts) {
+      byCode.set(a.code, {
+        level: a.level,
+        code: a.code,
+        message: a.message
+      });
     }
+
+    // Ensure telemetry-derived BMS safety faults (Temp & Cell Imbalance Warning/Critical) are captured
+    if (bms.tempMax >= 48) {
+      byCode.set('THERMAL_RUNAWAY_RISK', {
+        level: 'CRITICAL',
+        code: 'THERMAL_RUNAWAY_RISK',
+        message: `Critical Pack Temp (${bms.tempMax.toFixed(1)}°C >= 48°C)`
+      });
+    } else if (bms.tempMax >= 43) {
+      byCode.set('HIGH_TEMP_WARNING', {
+        level: 'WARNING',
+        code: 'HIGH_TEMP_WARNING',
+        message: `Elevated Pack Temp (${bms.tempMax.toFixed(1)}°C >= 43°C)`
+      });
+    }
+
+    if (bms.imbalanceMv >= 60) {
+      byCode.set('CELL_IMBALANCE_CRITICAL', {
+        level: 'CRITICAL',
+        code: 'CELL_IMBALANCE_CRITICAL',
+        message: `High Cell Imbalance (${bms.imbalanceMv.toFixed(0)} mV >= 60 mV)`
+      });
+    } else if (bms.imbalanceMv >= 45) {
+      byCode.set('CELL_IMBALANCE_WARNING', {
+        level: 'WARNING',
+        code: 'CELL_IMBALANCE_WARNING',
+        message: `Elevated Cell Imbalance (${bms.imbalanceMv.toFixed(0)} mV >= 45 mV)`
+      });
+    }
+
+    return Array.from(byCode.values());
+  }
+
+  function upsertAlertFeedEntry({ asset_id, make_model, level, code, message, timestamp }) {
+    if (!asset_id || !code || isSocAlert({ code, message })) return false;
+
+    const key = `${asset_id}_${code}`;
+    const existingIdx = alertFeedItems.findIndex((item) => item.key === key);
+    let repeatCount = 1;
+
+    if (existingIdx !== -1) {
+      repeatCount = (alertFeedItems[existingIdx].count || 1) + 1;
+      alertFeedItems.splice(existingIdx, 1);
+    }
+
+    alertFeedItems.unshift({
+      key,
+      asset_id,
+      make_model: make_model || '',
+      level,
+      code,
+      message,
+      timestamp: timestamp || new Date().toISOString(),
+      count: repeatCount
+    });
 
     if (alertFeedItems.length > 50) {
       alertFeedItems.length = 50;
+    }
+    return true;
+  }
+
+  function ingestAlertsFromTelemetry(v) {
+    const safetyAlerts = extractBmsSafetyAlerts(v);
+    if (!safetyAlerts.length) return;
+
+    let changed = false;
+    for (const item of safetyAlerts) {
+      const updated = upsertAlertFeedEntry({
+        asset_id: v.asset_id,
+        make_model: v.make_model,
+        level: item.level,
+        code: item.code,
+        message: item.message,
+        timestamp: v.timestamp
+      });
+      if (updated) changed = true;
     }
 
     if (changed) {
@@ -640,7 +739,7 @@
     elAlertFeedCount.textContent = String(alertFeedItems.length);
 
     if (alertFeedItems.length === 0) {
-      elAlertFeed.innerHTML = `<div class="empty-state">No active thermal, SoC, or cell imbalance alerts in buffer.</div>`;
+      elAlertFeed.innerHTML = `<div class="empty-state">No active BMS thermal or cell imbalance faults in buffer.</div>`;
       return;
     }
 
@@ -649,12 +748,21 @@
       const timeStr = item.timestamp
         ? new Date(item.timestamp).toTimeString().slice(0, 8)
         : '';
+      const countVal = item.count || 1;
+      const repeatBadgeHtml =
+        countVal > 1
+          ? `<span class="alert-repeat-badge mono">x${countVal}</span>`
+          : '';
+
       const row = document.createElement('div');
       row.className = `alert-item alert-${item.level}`;
       row.innerHTML = `
         <div class="alert-item-top mono">
           <span class="alert-asset">${item.asset_id} // ${item.make_model || ''}</span>
-          <span class="alert-level-tag ${item.level}">${item.level}</span>
+          <span class="alert-tags-right">
+            ${repeatBadgeHtml}
+            <span class="alert-level-tag ${item.level}">${item.level}</span>
+          </span>
         </div>
         <div class="alert-msg">${item.message}</div>
         <div class="alert-time mono">${timeStr} &middot; ${item.code}</div>
@@ -768,9 +876,9 @@
       maximumFractionDigits: 1
     })} km`;
 
-    // Active alerts banner inside inspector
+    // Active BMS safety alerts banner inside inspector
     const alertsBox = document.getElementById('insp-alerts-box');
-    const alerts = v.alerts || intel.alerts || [];
+    const alerts = extractBmsSafetyAlerts(v);
     if (alerts.length > 0) {
       alertsBox.classList.remove('hidden');
       alertsBox.innerHTML = alerts
@@ -907,16 +1015,23 @@
           updateConnectionBadge(msg.mode, msg.mock_mode, msg.kafka_connected);
           renderChargingStations(msg.charging_stations || []);
 
+          alertFeedItems = [];
           if (Array.isArray(msg.alerts)) {
-            alertFeedItems = msg.alerts;
-            renderAlertFeed();
+            // Process from oldest to newest so deduplicated counts and ordering are accurate
+            for (let i = msg.alerts.length - 1; i >= 0; i--) {
+              const a = msg.alerts[i];
+              if (!isSocAlert(a)) {
+                upsertAlertFeedEntry(a);
+              }
+            }
           }
 
           if (Array.isArray(msg.vehicles)) {
             for (const v of msg.vehicles) {
-              vehicles.set(v.asset_id, v);
+              recordIncomingVehicle(v);
               pushVehicleHistorySample(v);
               updateVehicleMarker(v);
+              ingestAlertsFromTelemetry(v);
             }
             updateTopKpis();
             renderFleetList();
@@ -925,9 +1040,10 @@
               selectVehicle('EV_041');
             }
           }
+          renderAlertFeed();
         } else if (msg.type === 'telemetry' && msg.data) {
           const v = msg.data;
-          vehicles.set(v.asset_id, v);
+          recordIncomingVehicle(v);
           pushVehicleHistorySample(v);
           updateVehicleMarker(v);
           ingestAlertsFromTelemetry(v);
