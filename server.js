@@ -755,7 +755,7 @@ async function startKafkaConsumer() {
   const kafka = new Kafka(kafkaConfig);
   kafkaConsumer = kafka.consumer({
     groupId: KAFKA_GROUP_ID,
-    sessionTimeout: 30000,
+    sessionTimeout: 10000,
     heartbeatInterval: 3000,
     retry: {
       initialRetryTime: 500,
@@ -795,9 +795,23 @@ async function startKafkaConsumer() {
         try {
           const rawStr = message.value.toString('utf8');
           const parsed = JSON.parse(rawStr);
-          if (parsed && parsed.asset_id) {
-            processAndBroadcastTelemetry(parsed);
+          if (!parsed || !parsed.asset_id) return;
+
+          // Drop stale backlog messages older than 15 seconds on startup
+          const kafkaTs = Number(message.timestamp);
+          const payloadTs = parsed.timestamp ? Date.parse(parsed.timestamp) : NaN;
+          const msgTime =
+            Number.isFinite(kafkaTs) && kafkaTs > 0
+              ? kafkaTs
+              : Number.isFinite(payloadTs) && payloadTs > 0
+                ? payloadTs
+                : Date.now();
+
+          if (Date.now() - msgTime > 15000 || (Number.isFinite(payloadTs) && Date.now() - payloadTs > 15000)) {
+            return;
           }
+
+          processAndBroadcastTelemetry(parsed);
         } catch (parseErr) {
           console.error(`[KAFKA] Malformed message on ${topic}[${partition}]:`, parseErr.message);
         }
@@ -989,3 +1003,22 @@ server.listen(PORT, () => {
     startKafkaConsumer();
   }
 });
+
+// ---------------------------------------------------------------------------
+// Graceful Shutdown (Eliminates 30s Kafka Consumer Group Rebalance Freeze)
+// ---------------------------------------------------------------------------
+let isShuttingDown = false;
+async function gracefulShutdown(signal) {
+  if (isShuttingDown) return;
+  isShuttingDown = true;
+  console.log(`\n[SHUTDOWN] Received ${signal}. Disconnecting Kafka consumer cleanly...`);
+  stopMockGenerator();
+  await stopKafkaConsumer();
+  server.close(() => {
+    process.exit(0);
+  });
+  setTimeout(() => process.exit(0), 1500).unref();
+}
+
+process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));

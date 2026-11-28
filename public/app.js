@@ -70,8 +70,6 @@
     return {
       critStreak: 0,
       warnOrCritStreak: 0,
-      warnOnlyStreak: 0,
-      healthyStreak: 0,
       confirmedLevel: 'HEALTHY'
     };
   }
@@ -80,31 +78,24 @@
     if (rawVal >= critThreshold) {
       mState.critStreak += 1;
       mState.warnOrCritStreak += 1;
-      mState.warnOnlyStreak = 0;
-      mState.healthyStreak = 0;
+      if (mState.critStreak >= PERSISTENCE_TICKS) {
+        mState.confirmedLevel = 'CRITICAL';
+      } else if (mState.warnOrCritStreak >= PERSISTENCE_TICKS) {
+        mState.confirmedLevel = 'WARNING';
+      } else {
+        mState.confirmedLevel = 'HEALTHY';
+      }
     } else if (rawVal >= warnThreshold) {
       mState.critStreak = 0;
       mState.warnOrCritStreak += 1;
-      mState.warnOnlyStreak += 1;
-      mState.healthyStreak = 0;
+      if (mState.warnOrCritStreak >= PERSISTENCE_TICKS) {
+        mState.confirmedLevel = 'WARNING';
+      } else {
+        mState.confirmedLevel = 'HEALTHY';
+      }
     } else {
       mState.critStreak = 0;
       mState.warnOrCritStreak = 0;
-      mState.warnOnlyStreak = 0;
-      mState.healthyStreak += 1;
-    }
-
-    if (mState.critStreak >= PERSISTENCE_TICKS) {
-      mState.confirmedLevel = 'CRITICAL';
-    } else if (mState.warnOrCritStreak >= PERSISTENCE_TICKS) {
-      if (mState.confirmedLevel === 'CRITICAL') {
-        if (mState.warnOnlyStreak >= PERSISTENCE_TICKS) {
-          mState.confirmedLevel = 'WARNING';
-        }
-      } else {
-        mState.confirmedLevel = 'WARNING';
-      }
-    } else if (mState.healthyStreak >= PERSISTENCE_TICKS) {
       mState.confirmedLevel = 'HEALTHY';
     }
 
@@ -1470,14 +1461,15 @@
     const bms = evaluateBmsHealth(v);
     const persistedAlerts = [];
 
-    if (bms.tempLevel === 'CRITICAL') {
+    // Strictly verify both 2-tick persistence AND that the current numeric reading satisfies the active threshold
+    if (bms.tempLevel === 'CRITICAL' && bms.tempMax >= TEMP_CRIT_C) {
       persistedAlerts.push({
         metric: 'TEMP',
         level: 'CRITICAL',
         code: 'THERMAL_RUNAWAY_RISK',
         message: `Critical Pack Temp (${bms.tempMax.toFixed(1)}°C >= ${TEMP_CRIT_C}°C)`
       });
-    } else if (bms.tempLevel === 'WARNING') {
+    } else if (bms.tempLevel === 'WARNING' && bms.tempMax >= TEMP_WARN_C) {
       persistedAlerts.push({
         metric: 'TEMP',
         level: 'WARNING',
@@ -1486,19 +1478,19 @@
       });
     }
 
-    if (bms.imbLevel === 'CRITICAL') {
+    if (bms.imbLevel === 'CRITICAL' && bms.imbalanceMv >= IMB_CRIT_MV) {
       persistedAlerts.push({
         metric: 'CELL_IMBALANCE',
         level: 'CRITICAL',
         code: 'CELL_IMBALANCE_CRITICAL',
-        message: `High Cell Imbalance (${bms.imbalanceMv.toFixed(0)} mV >= ${IMB_CRIT_MV} mV)`
+        message: `High Cell Imbalance (${bms.imbalanceMv.toFixed(1)} mV >= ${IMB_CRIT_MV} mV)`
       });
-    } else if (bms.imbLevel === 'WARNING') {
+    } else if (bms.imbLevel === 'WARNING' && bms.imbalanceMv >= IMB_WARN_MV) {
       persistedAlerts.push({
         metric: 'CELL_IMBALANCE',
         level: 'WARNING',
         code: 'CELL_IMBALANCE_WARNING',
-        message: `Elevated Cell Imbalance (${bms.imbalanceMv.toFixed(0)} mV >= ${IMB_WARN_MV} mV)`
+        message: `Elevated Cell Imbalance (${bms.imbalanceMv.toFixed(1)} mV >= ${IMB_WARN_MV} mV)`
       });
     }
 
