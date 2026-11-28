@@ -2,16 +2,19 @@
   'use strict';
 
   // -------------------------------------------------------------------------
-  // State Store
+  // State Store (Persistent across all view switches)
   // -------------------------------------------------------------------------
   const vehicles = new Map();        // asset_id -> latest enriched telemetry
-  const vehicleHistory = new Map();  // asset_id -> Array<{ timeLabel, soc, powerKw }> (max 30)
+  const vehicleHistory = new Map();  // asset_id -> Array<{ timeLabel, soc, powerKw, imbalanceMv, tempMaxC }> (max 60)
   const vehicleMarkers = new Map();  // asset_id -> Leaflet marker
   const bmsPersistence = new Map();  // asset_id -> { temp: MetricPersistenceState, imbalance: MetricPersistenceState }
 
   let alertFeedItems = [];
-  let selectedAssetId = null;
+  let currentView = 'map';           // 'map' | 'diagnostics' | 'alerts'
+  let selectedAssetId = 'EV_041';
+  let quickDrawerOpen = false;
   let activeFilter = 'ALL';
+  let activeAlertSeverityFilter = 'ALL';
   let currentMockMode = true;
   let telemetryChart = null;
   let bmsSafetyChart = null;
@@ -56,7 +59,7 @@
 
   // -------------------------------------------------------------------------
   // Frontend Display Logic: Separate BMS Health (Safety) from Battery SoC
-  // With 3-Consecutive-Message Persistence per Vehicle per Metric
+  // With 2-Consecutive-Message Persistence per Vehicle per Metric
   // -------------------------------------------------------------------------
   function createMetricPersistenceState() {
     return {
@@ -213,12 +216,12 @@
     const heightPx = compact ? 10 : 13;
 
     const boltOverlay = isCharging
-      ? `<polygon points="11.7,0.5 6.5,7.4 10.3,7.4 9.1,13.5 14.5,6.6 10.7,6.6" fill="#ffffff" stroke="#070a0f" stroke-width="1.35" stroke-linejoin="round" />`
+      ? `<polygon points="11.7,0.5 6.5,7.4 10.3,7.4 9.1,13.5 14.5,6.6 10.7,6.6" fill="#ffffff" stroke="#0c0d0f" stroke-width="1.35" stroke-linejoin="round" />`
       : '';
 
     return `
       <svg class="battery-svg-icon" width="${widthPx}" height="${heightPx}" viewBox="0 0 24 14" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-        <rect x="1.2" y="2" width="18.6" height="10" rx="2" fill="#070a0f" stroke="${color}" stroke-width="1.5" />
+        <rect x="1.2" y="2" width="18.6" height="10" rx="2" fill="#0c0d0f" stroke="${color}" stroke-width="1.5" />
         <path d="M20.6 4.7h1.4a0.9 0.9 0 0 1 0.9 0.9v2.8a0.9 0.9 0 0 1-0.9 0.9h-1.4V4.7z" fill="${color}" />
         <rect x="3.2" y="4" width="${fillWidth.toFixed(1)}" height="6" rx="1" fill="${color}" />
         ${boltOverlay}
@@ -239,17 +242,79 @@
   const elConnectionText = document.getElementById('connection-text');
   const elModeSwitchBtn = document.getElementById('mode-switch-btn');
 
+  const elNavRailBtns = document.querySelectorAll('.nav-rail-btn');
+  const elNavAlertBadge = document.getElementById('nav-alert-badge');
+  const elViewMap = document.getElementById('view-map');
+  const elViewDiagnostics = document.getElementById('view-diagnostics');
+  const elViewAlerts = document.getElementById('view-alerts');
+
   const elFleetCountPill = document.getElementById('fleet-count-pill');
   const elFleetList = document.getElementById('fleet-list');
   const elFleetFilters = document.getElementById('fleet-filters');
+  const elResetMapBtn = document.getElementById('reset-map-btn');
+
+  const elQuickDrawer = document.getElementById('map-quick-drawer');
+  const elCloseQuickDrawerBtn = document.getElementById('close-quick-drawer-btn');
+  const elOpenFullDiagBtn = document.getElementById('open-full-diag-btn');
+
+  const elDiagVehiclePills = document.getElementById('diag-vehicle-pills');
 
   const elAlertFeedCount = document.getElementById('alert-feed-count');
   const elAlertFeed = document.getElementById('alert-feed');
+  const elAlertSeverityFilters = document.getElementById('alert-severity-filters');
+  const elAckAllAlertsBtn = document.getElementById('ack-all-alerts-btn');
   const elClearAlertsBtn = document.getElementById('clear-alerts-btn');
 
-  const elInspectorPanel = document.getElementById('inspector-panel');
-  const elCloseInspectorBtn = document.getElementById('close-inspector-btn');
-  const elResetMapBtn = document.getElementById('reset-map-btn');
+  // -------------------------------------------------------------------------
+  // Multi-View Navigation Controller
+  // -------------------------------------------------------------------------
+  function switchView(viewName, targetAssetId) {
+    if (targetAssetId && vehicles.has(targetAssetId)) {
+      selectedAssetId = targetAssetId;
+    } else if (!selectedAssetId || !vehicles.has(selectedAssetId)) {
+      const firstId = Array.from(vehicles.keys()).sort()[0];
+      if (firstId) selectedAssetId = firstId;
+    }
+
+    currentView = viewName;
+
+    for (const btn of elNavRailBtns) {
+      btn.classList.toggle('active', btn.dataset.view === viewName);
+    }
+
+    elViewMap.classList.toggle('active', viewName === 'map');
+    elViewDiagnostics.classList.toggle('active', viewName === 'diagnostics');
+    elViewAlerts.classList.toggle('active', viewName === 'alerts');
+
+    if (viewName === 'map') {
+      requestAnimationFrame(() => {
+        map.invalidateSize();
+        for (const v of vehicles.values()) {
+          updateVehicleMarker(v);
+        }
+        renderFleetList();
+        if (quickDrawerOpen) {
+          updateQuickDrawer();
+        }
+      });
+    } else if (viewName === 'diagnostics') {
+      renderDiagnosticsVehiclePills();
+      updateDiagnosticsView();
+      requestAnimationFrame(() => {
+        if (telemetryChart) telemetryChart.resize();
+        if (bmsSafetyChart) bmsSafetyChart.resize();
+        updateDiagnosticsView();
+      });
+    } else if (viewName === 'alerts') {
+      renderAlertFeed();
+    }
+  }
+
+  for (const btn of elNavRailBtns) {
+    btn.addEventListener('click', () => {
+      switchView(btn.dataset.view || 'map');
+    });
+  }
 
   // -------------------------------------------------------------------------
   // Initialize Full-Screen Dark Leaflet Map Centered on Bengaluru
@@ -272,9 +337,9 @@
   });
 
   // -------------------------------------------------------------------------
-  // Initialize Chart.js Sparkline (SoC % & Power Draw kW over last 30 updates)
+  // Initialize Both Chart.js Graphs in Diagnostics View
   // -------------------------------------------------------------------------
-  function initSparklineChart() {
+  function initCharts() {
     const ctx = document.getElementById('telemetry-chart').getContext('2d');
     telemetryChart = new Chart(ctx, {
       type: 'line',
@@ -342,7 +407,7 @@
             grid: { color: '#22242a' },
             ticks: {
               color: '#71717a',
-              maxTicksLimit: 5,
+              maxTicksLimit: 6,
               font: { family: "'JetBrains Mono', monospace", size: 9 }
             }
           },
@@ -392,7 +457,6 @@
 
           if (bandBottom > bandTop) {
             c.save();
-            // Soft translucent red/coral fill matching Max Temp color family
             c.fillStyle = 'rgba(244, 63, 94, 0.08)';
             c.fillRect(
               chartArea.left,
@@ -443,7 +507,7 @@
             c.fillText(`${TEMP_CRIT_C}°C CRIT`, chartArea.right - 4, yTempCritPx - 3);
           }
 
-          // 3. Warning Max Pack Temp cutoff (dotted reference line on right Y-axis, soft red/coral matching Max Temp)
+          // 3. Warning Max Pack Temp cutoff (dotted reference line on right Y-axis, soft red/coral)
           const yTempWarnPx = scales.yTemp.getPixelForValue(TEMP_WARN_C);
           if (yTempWarnPx >= chartArea.top && yTempWarnPx <= chartArea.bottom) {
             c.beginPath();
@@ -531,7 +595,7 @@
               grid: { color: '#22242a' },
               ticks: {
                 color: '#71717a',
-                maxTicksLimit: 5,
+                maxTicksLimit: 6,
                 font: { family: "'JetBrains Mono', monospace", size: 9 }
               }
             },
@@ -567,7 +631,7 @@
     }
   }
 
-  initSparklineChart();
+  initCharts();
 
   // -------------------------------------------------------------------------
   // Threshold Profile Toggle (DEMO vs. OEM)
@@ -595,7 +659,7 @@
       }
     }
 
-    // Re-evaluate 2-tick persistence across all vehicles using their recorded history under the new thresholds
+    const prevAckMap = new Map(alertFeedItems.map((item) => [item.key, Boolean(item.acknowledged)]));
     bmsPersistence.clear();
     alertFeedItems = [];
 
@@ -620,6 +684,12 @@
       ingestAlertsFromTelemetry(v);
     }
 
+    for (const item of alertFeedItems) {
+      if (prevAckMap.get(item.key)) {
+        item.acknowledged = true;
+      }
+    }
+
     if (bmsSafetyChart) {
       bmsSafetyChart.options.scales.yImbalance.max = profile.yImbMax;
       bmsSafetyChart.options.scales.yTemp.max = profile.yTempMax;
@@ -628,8 +698,10 @@
 
     updateTopKpis();
     renderFleetList();
+    renderDiagnosticsVehiclePills();
     renderAlertFeed();
-    updateInspectorPanel();
+    if (quickDrawerOpen) updateQuickDrawer();
+    updateDiagnosticsView();
   }
 
   if (elThresholdProfileToggle) {
@@ -679,7 +751,7 @@
     const lng = Number(v.location?.longitude);
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
 
-    const isSelected = v.asset_id === selectedAssetId;
+    const isSelected = v.asset_id === selectedAssetId && quickDrawerOpen;
     const icon = buildVehicleMarkerIcon(v, isSelected);
 
     if (vehicleMarkers.has(v.asset_id)) {
@@ -689,7 +761,7 @@
     } else {
       const marker = L.marker([lat, lng], { icon, zIndexOffset: 500 }).addTo(map);
       marker.on('click', () => {
-        selectVehicle(v.asset_id);
+        openQuickDrawerForVehicle(v.asset_id);
       });
       vehicleMarkers.set(v.asset_id, marker);
     }
@@ -805,7 +877,7 @@
   elConnectionBadge.addEventListener('click', toggleStreamMode);
 
   // -------------------------------------------------------------------------
-  // Left Sidebar: Fleet List Rendering
+  // View 1: Map Left Fleet List Overlay & Right Quick-Summary Drawer
   // -------------------------------------------------------------------------
   function renderFleetList() {
     const sorted = Array.from(vehicles.values()).sort((a, b) =>
@@ -839,10 +911,9 @@
       const livePower = Number(v.live_power_kw ?? v.intelligence?.live_power_kw ?? 0);
       const liveSpeed = Number(v.live_speed_kmh ?? v.intelligence?.live_speed_kmh ?? 0);
 
+      const isSelected = v.asset_id === selectedAssetId && quickDrawerOpen;
       const card = document.createElement('div');
-      card.className = `vehicle-card border-${status} ${
-        v.asset_id === selectedAssetId ? 'selected' : ''
-      }`;
+      card.className = `vehicle-card border-${status} ${isSelected ? 'selected' : ''}`;
 
       const causeSubHtml =
         status !== 'HEALTHY' && bms.cause
@@ -882,14 +953,13 @@
       `;
 
       card.addEventListener('click', () => {
-        selectVehicle(v.asset_id);
+        openQuickDrawerForVehicle(v.asset_id);
       });
 
       elFleetList.appendChild(card);
     }
   }
 
-  // Filter Pills Click Handler
   elFleetFilters.addEventListener('click', (e) => {
     const btn = e.target.closest('.filter-pill');
     if (!btn) return;
@@ -900,14 +970,311 @@
     renderFleetList();
   });
 
+  function openQuickDrawerForVehicle(assetId) {
+    selectedAssetId = assetId;
+    quickDrawerOpen = true;
+    elQuickDrawer.classList.add('open');
+    elQuickDrawer.setAttribute('aria-hidden', 'false');
+
+    for (const v of vehicles.values()) {
+      updateVehicleMarker(v);
+    }
+    renderFleetList();
+    updateQuickDrawer();
+
+    const v = vehicles.get(assetId);
+    if (v && v.location) {
+      map.panTo([Number(v.location.latitude), Number(v.location.longitude)], {
+        animate: true,
+        duration: 0.35
+      });
+    }
+  }
+
+  function closeQuickDrawer() {
+    quickDrawerOpen = false;
+    elQuickDrawer.classList.remove('open');
+    elQuickDrawer.setAttribute('aria-hidden', 'true');
+    for (const v of vehicles.values()) {
+      updateVehicleMarker(v);
+    }
+    renderFleetList();
+  }
+
+  elCloseQuickDrawerBtn.addEventListener('click', closeQuickDrawer);
+
+  elOpenFullDiagBtn.addEventListener('click', () => {
+    switchView('diagnostics', selectedAssetId);
+  });
+
+  function updateQuickDrawer() {
+    if (!quickDrawerOpen || !selectedAssetId || !vehicles.has(selectedAssetId)) return;
+
+    const v = vehicles.get(selectedAssetId);
+    const bat = v.battery || {};
+    const intel = v.intelligence || {};
+    const bms = evaluateBmsHealth(v);
+    const charge = evaluateBatteryCharge(v);
+
+    const status = bms.status;
+    const statusClass = `status-${status.toLowerCase()}`;
+
+    document.getElementById('qd-asset-id').textContent = v.asset_id;
+    const badgeEl = document.getElementById('qd-status-badge');
+    badgeEl.textContent = status;
+    badgeEl.className = `status-badge ${statusClass} mono`;
+
+    const causeEl = document.getElementById('qd-status-cause');
+    if (status !== 'HEALTHY' && bms.cause) {
+      causeEl.textContent = bms.cause;
+      causeEl.classList.remove('hidden');
+    } else {
+      causeEl.textContent = '';
+      causeEl.classList.add('hidden');
+    }
+
+    document.getElementById('qd-make-model').textContent = v.make_model || 'Electric Vehicle';
+    document.getElementById('qd-device-id').textContent = v.device_id || 'BMS_UNIT';
+
+    document.getElementById('qd-battery-icon').innerHTML = buildBatterySvg(
+      charge.soc,
+      charge.isCharging,
+      false
+    );
+    const socValEl = document.getElementById('qd-soc-val');
+    socValEl.textContent = `${charge.soc.toFixed(1)}%`;
+    socValEl.style.color = charge.color;
+
+    const socBarEl = document.getElementById('qd-soc-bar');
+    socBarEl.style.width = `${Math.min(100, Math.max(0, charge.soc))}%`;
+    socBarEl.style.background = charge.color;
+
+    const trueRange = Number(v.true_range_km ?? intel.true_range_km ?? 0);
+    document.getElementById('qd-true-range').textContent = `${trueRange.toFixed(1)} km`;
+
+    const liveSpeed = Number(v.live_speed_kmh ?? intel.live_speed_kmh ?? 0);
+    const livePower = Number(v.live_power_kw ?? intel.live_power_kw ?? 0);
+    document.getElementById('qd-speed').textContent = charge.isCharging
+      ? 'Stationary'
+      : `${liveSpeed.toFixed(1)} km/h`;
+    document.getElementById('qd-power').textContent = charge.isCharging
+      ? `Charging ${Math.abs(livePower).toFixed(1)} kW`
+      : `Draw ${livePower.toFixed(1)} kW`;
+
+    const tempAvg = Number(bat.battery_temp_avg_c ?? 0);
+    const elTempMax = document.getElementById('qd-temp-max');
+    elTempMax.textContent = `${bms.tempMax.toFixed(1)}°C`;
+    elTempMax.style.color =
+      bms.tempMax >= TEMP_CRIT_C ? '#ef4444' : bms.tempMax >= TEMP_WARN_C ? '#f59e0b' : '#f4f4f5';
+    document.getElementById('qd-temp-avg').textContent = `Avg: ${tempAvg.toFixed(1)}°C`;
+
+    const elImb = document.getElementById('qd-imbalance');
+    elImb.textContent = `${bms.imbalanceMv.toFixed(1)} mV`;
+    elImb.style.color =
+      bms.imbalanceMv >= IMB_CRIT_MV
+        ? '#ef4444'
+        : bms.imbalanceMv >= IMB_WARN_MV
+          ? '#f59e0b'
+          : '#f4f4f5';
+    document.getElementById('qd-soh').textContent = `SoH: ${Number(
+      bat.state_of_health_pct ?? 0
+    ).toFixed(1)}%`;
+
+    document.getElementById('qd-odometer').textContent = `${Number(
+      v.odometer_km ?? 0
+    ).toLocaleString('en-IN', { maximumFractionDigits: 0 })} km`;
+    document.getElementById('qd-cycles').textContent = `${bat.battery_cycle_count ?? 0} cycles`;
+  }
+
   // -------------------------------------------------------------------------
-  // Left Sidebar: Real-Time Alert Feed (3-Tick Persisted BMS Faults, Deduplicated by Vehicle + Metric)
+  // View 2: Diagnostics View (Dedicated Vehicle Deep-Dive)
+  // -------------------------------------------------------------------------
+  function renderDiagnosticsVehiclePills() {
+    if (!elDiagVehiclePills) return;
+    const sorted = Array.from(vehicles.values()).sort((a, b) =>
+      String(a.asset_id).localeCompare(String(b.asset_id))
+    );
+
+    elDiagVehiclePills.innerHTML = '';
+    for (const v of sorted) {
+      const bms = evaluateBmsHealth(v);
+      const charge = evaluateBatteryCharge(v);
+      const isSelected = v.asset_id === selectedAssetId;
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `vehicle-pill ${isSelected ? 'active' : ''}`;
+      btn.innerHTML = `
+        <span class="vp-dot" style="background: ${bms.color}"></span>
+        <span>${v.asset_id}</span>
+        <span class="vp-soc">${charge.soc.toFixed(0)}%</span>
+      `;
+      btn.addEventListener('click', () => {
+        selectedAssetId = v.asset_id;
+        renderDiagnosticsVehiclePills();
+        updateDiagnosticsView();
+      });
+      elDiagVehiclePills.appendChild(btn);
+    }
+  }
+
+  function updateDiagnosticsView() {
+    if (!selectedAssetId || !vehicles.has(selectedAssetId)) return;
+
+    const v = vehicles.get(selectedAssetId);
+    const bat = v.battery || {};
+    const cool = v.cooling || {};
+    const eng = v.energy || {};
+    const intel = v.intelligence || {};
+
+    const bms = evaluateBmsHealth(v);
+    const charge = evaluateBatteryCharge(v);
+    const status = bms.status;
+    const statusClass = `status-${status.toLowerCase()}`;
+
+    // Header Identity Strip
+    document.getElementById('insp-asset-id').textContent = v.asset_id;
+    const badgeEl = document.getElementById('insp-status-badge');
+    badgeEl.textContent = status;
+    badgeEl.className = `status-badge ${statusClass} mono`;
+
+    const causeEl = document.getElementById('insp-status-cause');
+    if (status !== 'HEALTHY' && bms.cause) {
+      causeEl.textContent = bms.cause;
+      causeEl.classList.remove('hidden');
+    } else {
+      causeEl.textContent = '';
+      causeEl.classList.add('hidden');
+    }
+
+    const inspBatteryIconEl = document.getElementById('insp-battery-icon');
+    const inspSocValEl = document.getElementById('insp-soc-val');
+    inspBatteryIconEl.innerHTML = buildBatterySvg(charge.soc, charge.isCharging, false);
+    inspSocValEl.textContent = `${charge.soc.toFixed(1)}%`;
+    inspSocValEl.style.color = charge.color;
+
+    document.getElementById('insp-make-model').textContent = v.make_model || 'Electric Car';
+    document.getElementById('insp-device-id').textContent = v.device_id || 'BMS_UNIT';
+    document.getElementById('insp-odometer').textContent = `${Number(v.odometer_km ?? 0).toLocaleString('en-IN', {
+      minimumFractionDigits: 1,
+      maximumFractionDigits: 1
+    })} km`;
+
+    // Active BMS safety alerts banner
+    const alertsBox = document.getElementById('insp-alerts-box');
+    const alerts = extractBmsSafetyAlerts(v);
+    if (alerts.length > 0) {
+      alertsBox.classList.remove('hidden');
+      alertsBox.innerHTML = alerts
+        .map((a) => `<div class="mono"><strong>[${a.level}]</strong> ${a.message}</div>`)
+        .join('');
+    } else {
+      alertsBox.classList.add('hidden');
+      alertsBox.innerHTML = '';
+    }
+
+    // 1. Static Range vs True Physics Range
+    const staticRange = Number(v.static_range_km ?? intel.static_range_km ?? 0);
+    const trueRange = Number(v.true_range_km ?? intel.true_range_km ?? 0);
+    const rangeDelta = Number((trueRange - staticRange).toFixed(1));
+    const maxScaleKm = Math.max(350, staticRange * 1.15);
+
+    document.getElementById('insp-static-range').textContent = staticRange.toFixed(1);
+    document.getElementById('insp-true-range').textContent = trueRange.toFixed(1);
+
+    const deltaEl = document.getElementById('insp-range-delta');
+    deltaEl.textContent = `${rangeDelta >= 0 ? '+' : ''}${rangeDelta.toFixed(1)} km`;
+    deltaEl.style.color = rangeDelta < -15 ? '#f59e0b' : '#a1a1aa';
+
+    document.getElementById('insp-static-bar').style.width = `${Math.min(
+      100,
+      (staticRange / maxScaleKm) * 100
+    )}%`;
+    document.getElementById('insp-true-bar').style.width = `${Math.min(
+      100,
+      (trueRange / maxScaleKm) * 100
+    )}%`;
+
+    const factors = intel.physics_factors || {
+      soh_factor: (Number(bat.state_of_health_pct ?? 95) / 100).toFixed(2),
+      power_factor: 1.0,
+      thermal_factor: 1.0
+    };
+    document.getElementById('insp-factor-soh').textContent = `${Number(factors.soh_factor).toFixed(2)}x`;
+    document.getElementById('insp-factor-power').textContent = `${Number(factors.power_factor).toFixed(2)}x`;
+    document.getElementById('insp-factor-temp').textContent = `${Number(factors.thermal_factor).toFixed(2)}x`;
+    document.getElementById('insp-efficiency').textContent = `${Number(
+      intel.efficiency_km_per_kwh ?? 6.2
+    ).toFixed(2)} km/kWh`;
+
+    // 2. Side-by-Side Chart.js Updates (Retaining full 60-sample rolling history)
+    const liveSpeed = Number(v.live_speed_kmh ?? intel.live_speed_kmh ?? 0);
+    const livePower = Number(v.live_power_kw ?? intel.live_power_kw ?? 0);
+    document.getElementById('insp-live-speed').textContent = `${liveSpeed.toFixed(1)} km/h`;
+    document.getElementById('insp-pack-power').textContent = `${livePower >= 0 ? '+' : ''}${livePower.toFixed(2)} kW`;
+
+    const hist = vehicleHistory.get(v.asset_id) || [];
+    if (telemetryChart) {
+      const socHist = hist.slice(-MAX_HISTORY_POINTS);
+      telemetryChart.data.labels = socHist.map((h) => h.timeLabel);
+      telemetryChart.data.datasets[0].data = socHist.map((h) => h.soc);
+      telemetryChart.data.datasets[1].data = socHist.map((h) => h.powerKw);
+      telemetryChart.update('none');
+    }
+    if (bmsSafetyChart) {
+      bmsSafetyChart.data.labels = hist.map((h) => h.timeLabel);
+      bmsSafetyChart.data.datasets[0].data = hist.map((h) => h.imbalanceMv);
+      bmsSafetyChart.data.datasets[1].data = hist.map((h) => h.tempMaxC);
+      bmsSafetyChart.update('none');
+    }
+
+    // 3. 6 BMS Health & Pack Diagnostics Cards Underneath
+    const soh = Number(bat.state_of_health_pct ?? 0);
+    const cap = Number(bat.battery_capacity_kwh ?? 0);
+    const tempAvg = Number(bat.battery_temp_avg_c ?? 0);
+    const tempMax = Number(bat.battery_temp_max_c ?? 0);
+    const tempMin = Number(bat.battery_temp_min_c ?? 0);
+    const imbalanceMv = Number(v.cell_imbalance_mv ?? intel.cell_imbalance_mv ?? 0);
+    const cellMin = Number(bat.cell_voltage_min ?? 0);
+    const cellMax = Number(bat.cell_voltage_max ?? 0);
+    const coolingDelta = Number(v.cooling_delta_c ?? intel.cooling_delta_c ?? 0);
+    const coolantIn = Number(cool.battery_coolant_inlet_temp_c ?? 0);
+    const coolantOut = Number(cool.battery_coolant_outlet_temp_c ?? 0);
+
+    document.getElementById('insp-soh').textContent = `${soh.toFixed(1)}%`;
+    document.getElementById('insp-capacity').textContent = `Cap: ${cap.toFixed(1)} kWh`;
+
+    const elTemp = document.getElementById('insp-temp');
+    elTemp.textContent = `${tempAvg.toFixed(1)}°C / ${tempMax.toFixed(1)}°C`;
+    elTemp.style.color = tempMax >= TEMP_CRIT_C ? '#ef4444' : tempMax >= TEMP_WARN_C ? '#f59e0b' : '#f4f4f5';
+    document.getElementById('insp-temp-min').textContent = `Min: ${tempMin.toFixed(1)}°C`;
+
+    const elImbalance = document.getElementById('insp-imbalance');
+    elImbalance.textContent = `${imbalanceMv.toFixed(1)} mV`;
+    elImbalance.style.color = imbalanceMv >= IMB_CRIT_MV ? '#ef4444' : imbalanceMv >= IMB_WARN_MV ? '#f59e0b' : '#f4f4f5';
+    document.getElementById('insp-cell-voltages').textContent = `${cellMin.toFixed(3)}V – ${cellMax.toFixed(3)}V`;
+
+    document.getElementById('insp-cooling-delta').textContent = `${coolingDelta >= 0 ? '+' : ''}${coolingDelta.toFixed(2)}°C`;
+    document.getElementById('insp-coolant-in-out').textContent = `In ${coolantIn.toFixed(1)}°C / Out ${coolantOut.toFixed(1)}°C`;
+
+    document.getElementById('insp-cycles').textContent = String(bat.battery_cycle_count ?? 0);
+    document.getElementById('insp-lifetime-energy').textContent = `${Number(
+      bat.energy_charged_kwh ?? 0
+    ).toFixed(1)} kWh Chg`;
+
+    document.getElementById('insp-regen').textContent = `${Number(eng.regen_energy_kwh ?? 0).toFixed(2)} kWh`;
+    document.getElementById('insp-voltage-current').textContent = `${Number(
+      bat.battery_voltage ?? 0
+    ).toFixed(1)}V @ ${Number(bat.battery_current_amp ?? 0).toFixed(1)}A`;
+  }
+
+  // -------------------------------------------------------------------------
+  // View 3: Alerts View (Dedicated Incident Log & Management)
   // -------------------------------------------------------------------------
   function extractBmsSafetyAlerts(v) {
     const bms = evaluateBmsHealth(v);
     const persistedAlerts = [];
 
-    // Only emit an alert when the 3-consecutive-message persistence check has confirmed WARNING or CRITICAL
     if (bms.tempLevel === 'CRITICAL') {
       persistedAlerts.push({
         metric: 'TEMP',
@@ -946,13 +1313,18 @@
   function upsertAlertFeedEntry({ asset_id, metric, make_model, level, code, message, timestamp }) {
     if (!asset_id || !metric) return false;
 
-    // Key by Vehicle + Metric (${asset_id}_CELL_IMBALANCE or ${asset_id}_TEMP)
     const key = `${asset_id}_${metric}`;
     const existingIdx = alertFeedItems.findIndex((item) => item.key === key);
     let repeatCount = 1;
+    let wasAcknowledged = false;
 
     if (existingIdx !== -1) {
-      repeatCount = (alertFeedItems[existingIdx].count || 1) + 1;
+      const prevItem = alertFeedItems[existingIdx];
+      repeatCount = (prevItem.count || 1) + 1;
+      // Preserve acknowledgment unless severity escalated from WARNING to CRITICAL
+      wasAcknowledged =
+        Boolean(prevItem.acknowledged) &&
+        !(prevItem.level === 'WARNING' && level === 'CRITICAL');
       alertFeedItems.splice(existingIdx, 1);
     }
 
@@ -965,13 +1337,25 @@
       code,
       message,
       timestamp: timestamp || new Date().toISOString(),
-      count: repeatCount
+      count: repeatCount,
+      acknowledged: wasAcknowledged
     });
 
     if (alertFeedItems.length > 50) {
       alertFeedItems.length = 50;
     }
     return true;
+  }
+
+  function updateNavAlertBadge() {
+    if (!elNavAlertBadge) return;
+    const unackCount = alertFeedItems.filter((a) => !a.acknowledged).length;
+    if (unackCount > 0) {
+      elNavAlertBadge.textContent = String(unackCount);
+      elNavAlertBadge.classList.remove('hidden');
+    } else {
+      elNavAlertBadge.classList.add('hidden');
+    }
   }
 
   function ingestAlertsFromTelemetry(v) {
@@ -993,47 +1377,97 @@
     }
 
     if (changed) {
+      updateNavAlertBadge();
       renderAlertFeed();
     }
   }
 
   function renderAlertFeed() {
     elAlertFeedCount.textContent = String(alertFeedItems.length);
+    updateNavAlertBadge();
 
-    if (alertFeedItems.length === 0) {
-      elAlertFeed.innerHTML = `<div class="empty-state">No active BMS thermal or cell imbalance faults in buffer.</div>`;
+    const filtered = alertFeedItems.filter((item) => {
+      if (activeAlertSeverityFilter === 'ALL') return true;
+      return item.level === activeAlertSeverityFilter;
+    });
+
+    if (filtered.length === 0) {
+      elAlertFeed.innerHTML = `<div class="empty-state">No BMS safety alerts matching the current filter.</div>`;
       return;
     }
 
     elAlertFeed.innerHTML = '';
-    for (const item of alertFeedItems) {
+    for (const item of filtered) {
       const timeStr = item.timestamp
         ? new Date(item.timestamp).toTimeString().slice(0, 8)
         : '';
       const countVal = item.count || 1;
-      const repeatBadgeHtml =
-        countVal > 1
-          ? `<span class="alert-repeat-badge mono">x${countVal}</span>`
-          : '';
+      const statusClass = `status-${item.level.toLowerCase()}`;
 
       const row = document.createElement('div');
-      row.className = `alert-item alert-${item.level}`;
+      row.className = `alert-row ${item.acknowledged ? 'acknowledged' : ''}`;
       row.innerHTML = `
-        <div class="alert-item-top">
-          <span class="alert-asset"><span class="mono">${item.asset_id}</span> &middot; ${item.make_model || ''}</span>
-          <span class="alert-tags-right mono">
-            ${repeatBadgeHtml}
-            <span class="alert-level-tag ${item.level}">${item.level}</span>
-          </span>
+        <div>
+          <span class="status-badge ${statusClass} mono">${item.level}</span>
         </div>
-        <div class="alert-msg">${item.message}</div>
-        <div class="alert-time mono">${timeStr} &middot; ${item.key}</div>
+        <div class="alert-vehicle-cell">
+          <span class="alert-asset mono">${item.asset_id}</span>
+          <span class="alert-model-sub">${item.make_model || 'Electric Vehicle'}</span>
+        </div>
+        <div class="alert-fault-cell">
+          <span class="alert-msg">${item.message}</span>
+          <span class="alert-key-sub mono">${item.key} &middot; ${item.code}</span>
+        </div>
+        <div>
+          <span class="alert-repeat-badge mono">x${countVal}</span>
+        </div>
+        <div class="alert-time mono">${timeStr}</div>
+        <div class="alert-actions-cell">
+          <button type="button" class="alert-action-btn ${item.acknowledged ? 'ack-active' : ''}" data-action="ack">
+            ${item.acknowledged ? 'Acknowledged' : 'Acknowledge'}
+          </button>
+          <button type="button" class="alert-action-btn primary-action" data-action="view">
+            View Vehicle
+          </button>
+        </div>
       `;
-      row.addEventListener('click', () => {
-        selectVehicle(item.asset_id);
+
+      const ackBtn = row.querySelector('[data-action="ack"]');
+      ackBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        item.acknowledged = !item.acknowledged;
+        renderAlertFeed();
       });
+
+      const viewBtn = row.querySelector('[data-action="view"]');
+      viewBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        switchView('diagnostics', item.asset_id);
+      });
+
       elAlertFeed.appendChild(row);
     }
+  }
+
+  if (elAlertSeverityFilters) {
+    elAlertSeverityFilters.addEventListener('click', (e) => {
+      const btn = e.target.closest('.filter-pill');
+      if (!btn) return;
+      activeAlertSeverityFilter = btn.dataset.severity || 'ALL';
+      for (const pill of elAlertSeverityFilters.querySelectorAll('.filter-pill')) {
+        pill.classList.toggle('active', pill === btn);
+      }
+      renderAlertFeed();
+    });
+  }
+
+  if (elAckAllAlertsBtn) {
+    elAckAllAlertsBtn.addEventListener('click', () => {
+      for (const item of alertFeedItems) {
+        item.acknowledged = true;
+      }
+      renderAlertFeed();
+    });
   }
 
   elClearAlertsBtn.addEventListener('click', () => {
@@ -1042,193 +1476,7 @@
   });
 
   // -------------------------------------------------------------------------
-  // Right Slide-Over Inspector Panel
-  // -------------------------------------------------------------------------
-  function selectVehicle(assetId) {
-    selectedAssetId = assetId;
-    elInspectorPanel.classList.add('open');
-    elInspectorPanel.setAttribute('aria-hidden', 'false');
-
-    // Refresh markers to highlight selected vehicle
-    for (const v of vehicles.values()) {
-      updateVehicleMarker(v);
-    }
-    renderFleetList();
-    updateInspectorPanel();
-
-    const v = vehicles.get(assetId);
-    if (v && v.location) {
-      map.panTo([Number(v.location.latitude), Number(v.location.longitude)], {
-        animate: true,
-        duration: 0.4
-      });
-    }
-  }
-
-  function closeInspector() {
-    selectedAssetId = null;
-    elInspectorPanel.classList.remove('open');
-    elInspectorPanel.setAttribute('aria-hidden', 'true');
-    for (const v of vehicles.values()) {
-      updateVehicleMarker(v);
-    }
-    renderFleetList();
-  }
-
-  elCloseInspectorBtn.addEventListener('click', closeInspector);
-
-  function updateInspectorPanel() {
-    if (!selectedAssetId || !vehicles.has(selectedAssetId)) return;
-
-    const v = vehicles.get(selectedAssetId);
-    const bat = v.battery || {};
-    const cool = v.cooling || {};
-    const eng = v.energy || {};
-    const intel = v.intelligence || {};
-
-    const bms = evaluateBmsHealth(v);
-    const charge = evaluateBatteryCharge(v);
-    const status = bms.status;
-    const statusClass = `status-${status.toLowerCase()}`;
-
-    // Header: Asset ID, Safety-Only BMS Health Badge + Cause Sub-label, and SVG Battery + SoC %
-    document.getElementById('insp-asset-id').textContent = v.asset_id;
-    const badgeEl = document.getElementById('insp-status-badge');
-    badgeEl.textContent = status;
-    badgeEl.className = `status-badge ${statusClass} mono`;
-
-    const causeEl = document.getElementById('insp-status-cause');
-    if (status !== 'HEALTHY' && bms.cause) {
-      causeEl.textContent = bms.cause;
-      causeEl.classList.remove('hidden');
-    } else {
-      causeEl.textContent = '';
-      causeEl.classList.add('hidden');
-    }
-
-    const inspBatteryIconEl = document.getElementById('insp-battery-icon');
-    const inspSocValEl = document.getElementById('insp-soc-val');
-    inspBatteryIconEl.innerHTML = buildBatterySvg(charge.soc, charge.isCharging, false);
-    inspSocValEl.textContent = `${charge.soc.toFixed(1)}%`;
-    inspSocValEl.style.color = charge.color;
-
-    document.getElementById('insp-make-model').textContent = v.make_model || 'Electric Car';
-    document.getElementById('insp-device-id').textContent = v.device_id || 'BMS_UNIT';
-    document.getElementById('insp-odometer').textContent = `${Number(v.odometer_km ?? 0).toLocaleString('en-IN', {
-      minimumFractionDigits: 1,
-      maximumFractionDigits: 1
-    })} km`;
-
-    // Active BMS safety alerts banner inside inspector
-    const alertsBox = document.getElementById('insp-alerts-box');
-    const alerts = extractBmsSafetyAlerts(v);
-    if (alerts.length > 0) {
-      alertsBox.classList.remove('hidden');
-      alertsBox.innerHTML = alerts
-        .map((a) => `<div class="mono"><strong>[${a.level}]</strong> ${a.message}</div>`)
-        .join('');
-    } else {
-      alertsBox.classList.add('hidden');
-      alertsBox.innerHTML = '';
-    }
-
-    // 1. Static Range vs True Physics Range
-    const staticRange = Number(v.static_range_km ?? intel.static_range_km ?? 0);
-    const trueRange = Number(v.true_range_km ?? intel.true_range_km ?? 0);
-    const rangeDelta = Number((trueRange - staticRange).toFixed(1));
-    const maxScaleKm = Math.max(350, staticRange * 1.15);
-
-    document.getElementById('insp-static-range').textContent = staticRange.toFixed(1);
-    document.getElementById('insp-true-range').textContent = trueRange.toFixed(1);
-
-    const deltaEl = document.getElementById('insp-range-delta');
-    deltaEl.textContent = `${rangeDelta >= 0 ? '+' : ''}${rangeDelta.toFixed(1)} km`;
-    deltaEl.style.color = rangeDelta < -15 ? '#f59e0b' : '#94a3b8';
-
-    document.getElementById('insp-static-bar').style.width = `${Math.min(
-      100,
-      (staticRange / maxScaleKm) * 100
-    )}%`;
-    document.getElementById('insp-true-bar').style.width = `${Math.min(
-      100,
-      (trueRange / maxScaleKm) * 100
-    )}%`;
-
-    const factors = intel.physics_factors || {
-      soh_factor: (Number(bat.state_of_health_pct ?? 95) / 100).toFixed(2),
-      power_factor: 1.0,
-      thermal_factor: 1.0
-    };
-    document.getElementById('insp-factor-soh').textContent = `${Number(factors.soh_factor).toFixed(2)}x`;
-    document.getElementById('insp-factor-power').textContent = `${Number(factors.power_factor).toFixed(2)}x`;
-    document.getElementById('insp-factor-temp').textContent = `${Number(factors.thermal_factor).toFixed(2)}x`;
-    document.getElementById('insp-efficiency').textContent = `${Number(
-      intel.efficiency_km_per_kwh ?? 6.2
-    ).toFixed(2)} km/kWh`;
-
-    // 2. Sparkline Chart Update
-    const liveSpeed = Number(v.live_speed_kmh ?? intel.live_speed_kmh ?? 0);
-    const livePower = Number(v.live_power_kw ?? intel.live_power_kw ?? 0);
-    document.getElementById('insp-live-speed').textContent = `${liveSpeed.toFixed(1)} km/h`;
-    document.getElementById('insp-pack-power').textContent = `${livePower >= 0 ? '+' : ''}${livePower.toFixed(2)} kW`;
-
-    const hist = vehicleHistory.get(v.asset_id) || [];
-    if (telemetryChart) {
-      const socHist = hist.slice(-MAX_HISTORY_POINTS);
-      telemetryChart.data.labels = socHist.map((h) => h.timeLabel);
-      telemetryChart.data.datasets[0].data = socHist.map((h) => h.soc);
-      telemetryChart.data.datasets[1].data = socHist.map((h) => h.powerKw);
-      telemetryChart.update('none');
-    }
-    if (bmsSafetyChart) {
-      bmsSafetyChart.data.labels = hist.map((h) => h.timeLabel);
-      bmsSafetyChart.data.datasets[0].data = hist.map((h) => h.imbalanceMv);
-      bmsSafetyChart.data.datasets[1].data = hist.map((h) => h.tempMaxC);
-      bmsSafetyChart.update('none');
-    }
-
-    // 3. BMS Health Grid
-    const soh = Number(bat.state_of_health_pct ?? 0);
-    const cap = Number(bat.battery_capacity_kwh ?? 0);
-    const tempAvg = Number(bat.battery_temp_avg_c ?? 0);
-    const tempMax = Number(bat.battery_temp_max_c ?? 0);
-    const tempMin = Number(bat.battery_temp_min_c ?? 0);
-    const imbalanceMv = Number(v.cell_imbalance_mv ?? intel.cell_imbalance_mv ?? 0);
-    const cellMin = Number(bat.cell_voltage_min ?? 0);
-    const cellMax = Number(bat.cell_voltage_max ?? 0);
-    const coolingDelta = Number(v.cooling_delta_c ?? intel.cooling_delta_c ?? 0);
-    const coolantIn = Number(cool.battery_coolant_inlet_temp_c ?? 0);
-    const coolantOut = Number(cool.battery_coolant_outlet_temp_c ?? 0);
-
-    document.getElementById('insp-soh').textContent = `${soh.toFixed(1)}%`;
-    document.getElementById('insp-capacity').textContent = `Cap: ${cap.toFixed(1)} kWh`;
-
-    const elTemp = document.getElementById('insp-temp');
-    elTemp.textContent = `${tempAvg.toFixed(1)}°C / ${tempMax.toFixed(1)}°C`;
-    elTemp.style.color = tempMax >= TEMP_CRIT_C ? '#ef4444' : tempMax >= TEMP_WARN_C ? '#f59e0b' : '#f1f5f9';
-    document.getElementById('insp-temp-min').textContent = `Min: ${tempMin.toFixed(1)}°C`;
-
-    const elImbalance = document.getElementById('insp-imbalance');
-    elImbalance.textContent = `${imbalanceMv.toFixed(1)} mV`;
-    elImbalance.style.color = imbalanceMv >= IMB_CRIT_MV ? '#ef4444' : imbalanceMv >= IMB_WARN_MV ? '#f59e0b' : '#f1f5f9';
-    document.getElementById('insp-cell-voltages').textContent = `${cellMin.toFixed(3)}V – ${cellMax.toFixed(3)}V`;
-
-    document.getElementById('insp-cooling-delta').textContent = `${coolingDelta >= 0 ? '+' : ''}${coolingDelta.toFixed(2)}°C`;
-    document.getElementById('insp-coolant-in-out').textContent = `In ${coolantIn.toFixed(1)}°C / Out ${coolantOut.toFixed(1)}°C`;
-
-    document.getElementById('insp-cycles').textContent = String(bat.battery_cycle_count ?? 0);
-    document.getElementById('insp-lifetime-energy').textContent = `${Number(
-      bat.energy_charged_kwh ?? 0
-    ).toFixed(1)} kWh Chg`;
-
-    document.getElementById('insp-regen').textContent = `${Number(eng.regen_energy_kwh ?? 0).toFixed(2)} kWh`;
-    document.getElementById('insp-voltage-current').textContent = `${Number(
-      bat.battery_voltage ?? 0
-    ).toFixed(1)}V @ ${Number(bat.battery_current_amp ?? 0).toFixed(1)}A`;
-  }
-
-  // -------------------------------------------------------------------------
-  // WebSocket Client with Automatic Reconnect
+  // Persistent WebSocket Client with Automatic Reconnect
   // -------------------------------------------------------------------------
   function connectWebSocket() {
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -1252,11 +1500,14 @@
               updateVehicleMarker(v);
               ingestAlertsFromTelemetry(v);
             }
+            if (!vehicles.has(selectedAssetId)) {
+              const firstId = Array.from(vehicles.keys()).sort()[0];
+              if (firstId) selectedAssetId = firstId;
+            }
             updateTopKpis();
             renderFleetList();
-            if (!selectedAssetId && vehicles.has('EV_041')) {
-              selectVehicle('EV_041');
-            }
+            renderDiagnosticsVehiclePills();
+            updateDiagnosticsView();
           }
           renderAlertFeed();
         } else if (msg.type === 'telemetry' && msg.data) {
@@ -1267,9 +1518,11 @@
           ingestAlertsFromTelemetry(v);
           updateTopKpis();
           renderFleetList();
+          renderDiagnosticsVehiclePills();
 
           if (selectedAssetId === v.asset_id) {
-            updateInspectorPanel();
+            if (quickDrawerOpen) updateQuickDrawer();
+            if (currentView === 'diagnostics') updateDiagnosticsView();
           }
         } else if (msg.type === 'mode_status') {
           updateConnectionBadge(msg.mode, msg.mock_mode, msg.kafka_connected);

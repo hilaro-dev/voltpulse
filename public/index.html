@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>VoltPulse — Real-Time EV Battery & Charging Intelligence</title>
+  <title>VoltPulse — Real-Time EV Battery &amp; BMS Intelligence</title>
 
   <!-- Google Fonts: Inter & JetBrains Mono -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -25,7 +25,7 @@
 </head>
 <body>
   <div class="app-shell">
-    <!-- TOP KPI BAR -->
+    <!-- PERSISTENT TOP KPI BAR -->
     <header class="topbar">
       <div class="brand-block">
         <div class="brand-icon" aria-hidden="true">
@@ -83,234 +83,384 @@
       </div>
     </header>
 
-    <!-- MAIN WORKSPACE -->
-    <div class="workspace">
-      <!-- FULL-SCREEN DARK MAP -->
-      <main class="map-stage">
-        <div id="map" class="map-canvas"></div>
+    <!-- MAIN BODY: SLIM LEFT NAVIGATION RAIL + MULTI-VIEW STAGE -->
+    <div class="app-body">
+      <!-- SLIM LEFT NAVIGATION RAIL -->
+      <nav class="nav-rail" aria-label="Primary Navigation">
+        <button type="button" class="nav-rail-btn active" data-view="map" title="Live Map">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polygon points="1 6 1 22 8 18 16 22 23 18 23 2 16 6 8 2 1 6"></polygon>
+            <line x1="8" y1="2" x2="8" y2="18"></line>
+            <line x1="16" y1="6" x2="16" y2="22"></line>
+          </svg>
+          <span class="nav-rail-label">Live Map</span>
+        </button>
 
-        <!-- Map Legend Overlay -->
-        <div class="map-legend">
-          <div class="legend-item">
-            <span class="legend-swatch status-healthy"></span>
-            <span>Healthy</span>
-          </div>
-          <div class="legend-item">
-            <span class="legend-swatch status-warning"></span>
-            <span>Warning</span>
-          </div>
-          <div class="legend-item">
-            <span class="legend-swatch status-critical"></span>
-            <span>Critical</span>
-          </div>
-          <div class="legend-divider"></div>
-          <button class="map-reset-btn" id="reset-map-btn" type="button">
-            Reset View
-          </button>
-        </div>
-      </main>
+        <button type="button" class="nav-rail-btn" data-view="diagnostics" title="Vehicle Diagnostics">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 3v18h18"></path>
+            <path d="M18 9l-5 5-3-3-4 4"></path>
+          </svg>
+          <span class="nav-rail-label">Diagnostics</span>
+        </button>
 
-      <!-- LEFT SIDEBAR: FLEET LIST & LIVE ALERT FEED -->
-      <aside class="left-sidebar">
-        <section class="sidebar-section fleet-section">
-          <div class="section-header">
-            <div class="section-title-group">
-              <h2 class="section-title">Active Fleet</h2>
-              <span class="section-count mono" id="fleet-count-pill">0</span>
-            </div>
-            <div class="filter-pills" id="fleet-filters">
-              <button type="button" class="filter-pill active" data-filter="ALL">All</button>
-              <button type="button" class="filter-pill" data-filter="HEALTHY">Healthy</button>
-              <button type="button" class="filter-pill" data-filter="CHARGING">Charging</button>
-              <button type="button" class="filter-pill" data-filter="ALERT">Alerts</button>
-            </div>
-          </div>
-
-          <div class="fleet-list" id="fleet-list">
-            <!-- Dynamically populated vehicle cards -->
-          </div>
-        </section>
-
-        <section class="sidebar-section alert-section">
-          <div class="section-header">
-            <div class="section-title-group">
-              <h2 class="section-title">BMS Safety Alerts</h2>
-              <span class="section-count mono alert-count" id="alert-feed-count">0</span>
-            </div>
-            <button type="button" class="clear-btn" id="clear-alerts-btn">Clear</button>
-          </div>
-
-          <div class="alert-feed" id="alert-feed">
-            <div class="empty-state">Monitoring BMS telemetry for thermal and cell anomalies.</div>
-          </div>
-        </section>
-      </aside>
-
-      <!-- RIGHT SLIDE-OVER INSPECTOR PANEL -->
-      <aside class="inspector-panel" id="inspector-panel" aria-hidden="true">
-        <div class="inspector-header">
-          <div class="inspector-title-col">
-            <div class="inspector-id-row">
-              <h2 class="inspector-asset-id mono" id="insp-asset-id">EV_041</h2>
-              <div class="bms-badge-stack">
-                <span class="status-badge status-healthy mono" id="insp-status-badge">HEALTHY</span>
-                <span class="bms-cause-sub hidden" id="insp-status-cause"></span>
-              </div>
-              <div class="insp-soc-pill mono" id="insp-soc-pill">
-                <span class="insp-battery-icon" id="insp-battery-icon"></span>
-                <span class="insp-soc-val" id="insp-soc-val">82.0%</span>
-              </div>
-            </div>
-            <div class="inspector-sub-row">
-              <span id="insp-make-model">Tata Nexon EV</span>
-              <span class="dot-sep">&middot;</span>
-              <span class="mono" id="insp-device-id">BMS_041</span>
-              <span class="dot-sep">&middot;</span>
-              <span class="mono" id="insp-odometer">32,450.2 km</span>
-            </div>
-          </div>
-          <button type="button" class="close-inspector-btn" id="close-inspector-btn" aria-label="Close inspector">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-              <line x1="18" y1="6" x2="6" y2="18"></line>
-              <line x1="6" y1="6" x2="18" y2="18"></line>
+        <button type="button" class="nav-rail-btn" data-view="alerts" title="BMS Safety Alerts">
+          <div class="nav-icon-wrap">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+              <line x1="12" y1="9" x2="12" y2="13"></line>
+              <line x1="12" y1="17" x2="12.01" y2="17"></line>
             </svg>
-          </button>
-        </div>
+            <span class="nav-alert-badge mono hidden" id="nav-alert-badge">0</span>
+          </div>
+          <span class="nav-rail-label">Alerts</span>
+        </button>
+      </nav>
 
-        <div class="inspector-body">
-          <!-- Active Alerts Banner for this Vehicle (hidden when Healthy/Charging) -->
-          <div class="inspector-alerts-box hidden" id="insp-alerts-box"></div>
+      <!-- VIEW STAGE -->
+      <div class="view-stage">
+        <!-- ===============================================================
+             VIEW 1: LIVE MAP (DEFAULT)
+             =============================================================== -->
+        <section class="view-pane active" id="view-map">
+          <main class="map-stage">
+            <div id="map" class="map-canvas"></div>
 
-          <!-- 1. STATIC RANGE VS TRUE PHYSICS-ADJUSTED RANGE -->
-          <div class="insp-card">
-            <div class="insp-card-header">
-              <span class="insp-card-title">Range Estimation &middot; Static vs. Physics-Adjusted</span>
-              <span class="insp-delta-pill mono" id="insp-range-delta">-0.0 km</span>
+            <!-- Map Legend Overlay -->
+            <div class="map-legend">
+              <div class="legend-item">
+                <span class="legend-swatch status-healthy"></span>
+                <span>Healthy</span>
+              </div>
+              <div class="legend-item">
+                <span class="legend-swatch status-warning"></span>
+                <span>Warning</span>
+              </div>
+              <div class="legend-item">
+                <span class="legend-swatch status-critical"></span>
+                <span>Critical</span>
+              </div>
+              <div class="legend-divider"></div>
+              <button class="map-reset-btn" id="reset-map-btn" type="button">
+                Reset View
+              </button>
+            </div>
+          </main>
+
+          <!-- Compact Left Fleet List Overlay -->
+          <aside class="map-fleet-overlay">
+            <div class="section-header">
+              <div class="section-title-group">
+                <h2 class="section-title">Active Fleet</h2>
+                <span class="section-count mono" id="fleet-count-pill">0</span>
+              </div>
+              <div class="filter-pills" id="fleet-filters">
+                <button type="button" class="filter-pill active" data-filter="ALL">All</button>
+                <button type="button" class="filter-pill" data-filter="HEALTHY">Healthy</button>
+                <button type="button" class="filter-pill" data-filter="CHARGING">Charging</button>
+                <button type="button" class="filter-pill" data-filter="ALERT">Alerts</button>
+              </div>
             </div>
 
-            <div class="range-comparison-grid">
-              <div class="range-metric">
-                <span class="range-label">Static Range (Ideal)</span>
-                <div class="range-val-row">
-                  <span class="range-val mono" id="insp-static-range">0.0</span>
-                  <span class="range-unit">km</span>
+            <div class="fleet-list" id="fleet-list">
+              <!-- Dynamically populated vehicle cards -->
+            </div>
+          </aside>
+
+          <!-- Dismissible Right-Side Quick-Summary Drawer -->
+          <aside class="quick-drawer" id="map-quick-drawer" aria-hidden="true">
+            <div class="quick-drawer-header">
+              <div class="quick-drawer-title-group">
+                <div class="quick-id-row">
+                  <h2 class="quick-asset-id mono" id="qd-asset-id">EV_041</h2>
+                  <div class="bms-badge-stack">
+                    <span class="status-badge status-healthy mono" id="qd-status-badge">HEALTHY</span>
+                    <span class="bms-cause-sub hidden" id="qd-status-cause"></span>
+                  </div>
                 </div>
-                <div class="range-bar-track">
-                  <div class="range-bar-fill static-fill" id="insp-static-bar" style="width: 75%"></div>
+                <div class="quick-sub-row">
+                  <span id="qd-make-model">Tata Nexon EV</span>
+                  <span class="dot-sep">&middot;</span>
+                  <span class="mono" id="qd-device-id">BMS_041</span>
+                </div>
+              </div>
+              <button type="button" class="close-inspector-btn" id="close-quick-drawer-btn" aria-label="Close summary drawer">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                  <line x1="18" y1="6" x2="6" y2="18"></line>
+                  <line x1="6" y1="6" x2="18" y2="18"></line>
+                </svg>
+              </button>
+            </div>
+
+            <div class="quick-drawer-body">
+              <div class="qd-soc-card">
+                <div class="qd-soc-top">
+                  <span class="qd-label">Battery Charge (SoC)</span>
+                  <div class="vc-soc-readout">
+                    <span class="battery-svg-wrap" id="qd-battery-icon"></span>
+                    <span class="vc-soc-text mono" id="qd-soc-val">82.0%</span>
+                  </div>
+                </div>
+                <div class="soc-bar-track">
+                  <div class="soc-bar-fill" id="qd-soc-bar" style="width: 82%"></div>
+                </div>
+                <div class="qd-soc-sub">
+                  <span>True Physics Range</span>
+                  <strong class="mono" id="qd-true-range">200.0 km</strong>
                 </div>
               </div>
 
-              <div class="range-metric">
-                <span class="range-label">True Physics Range</span>
-                <div class="range-val-row">
-                  <span class="range-val mono highlight-val" id="insp-true-range">0.0</span>
-                  <span class="range-unit">km</span>
+              <div class="qd-stats-grid">
+                <div class="qd-stat-tile">
+                  <span class="qd-label">Live Speed</span>
+                  <span class="qd-val mono" id="qd-speed">0.0 km/h</span>
+                  <span class="qd-sub mono" id="qd-power">0.0 kW</span>
                 </div>
-                <div class="range-bar-track">
-                  <div class="range-bar-fill true-fill" id="insp-true-bar" style="width: 70%"></div>
+
+                <div class="qd-stat-tile">
+                  <span class="qd-label">Max Pack Temp</span>
+                  <span class="qd-val mono" id="qd-temp-max">38.0°C</span>
+                  <span class="qd-sub mono" id="qd-temp-avg">Avg: 36.0°C</span>
+                </div>
+
+                <div class="qd-stat-tile">
+                  <span class="qd-label">Cell Imbalance</span>
+                  <span class="qd-val mono" id="qd-imbalance">22.0 mV</span>
+                  <span class="qd-sub mono" id="qd-soh">SoH: 96.0%</span>
+                </div>
+
+                <div class="qd-stat-tile">
+                  <span class="qd-label">Odometer</span>
+                  <span class="qd-val mono" id="qd-odometer">32,450 km</span>
+                  <span class="qd-sub mono" id="qd-cycles">486 cycles</span>
+                </div>
+              </div>
+
+              <button type="button" class="full-diag-btn" id="open-full-diag-btn">
+                <span>Full Diagnostics</span>
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <line x1="5" y1="12" x2="19" y2="12"></line>
+                  <polyline points="12 5 19 12 12 19"></polyline>
+                </svg>
+              </button>
+            </div>
+          </aside>
+        </section>
+
+        <!-- ===============================================================
+             VIEW 2: DIAGNOSTICS (DEDICATED VEHICLE DEEP-DIVE)
+             =============================================================== -->
+        <section class="view-pane" id="view-diagnostics">
+          <div class="diag-container">
+            <!-- Top Vehicle Selector Bar -->
+            <div class="diag-topbar">
+              <div class="diag-selector-group">
+                <span class="diag-kicker">SELECT VEHICLE</span>
+                <div class="vehicle-selector-pills" id="diag-vehicle-pills">
+                  <!-- Populated dynamically with EV_041 - EV_045 pills -->
+                </div>
+              </div>
+
+              <div class="diag-identity-strip">
+                <div class="inspector-id-row">
+                  <h2 class="inspector-asset-id mono" id="insp-asset-id">EV_041</h2>
+                  <div class="bms-badge-stack">
+                    <span class="status-badge status-healthy mono" id="insp-status-badge">HEALTHY</span>
+                    <span class="bms-cause-sub hidden" id="insp-status-cause"></span>
+                  </div>
+                  <div class="insp-soc-pill mono" id="insp-soc-pill">
+                    <span class="insp-battery-icon" id="insp-battery-icon"></span>
+                    <span class="insp-soc-val" id="insp-soc-val">82.0%</span>
+                  </div>
+                </div>
+                <div class="inspector-sub-row">
+                  <span id="insp-make-model">Tata Nexon EV</span>
+                  <span class="dot-sep">&middot;</span>
+                  <span class="mono" id="insp-device-id">BMS_041</span>
+                  <span class="dot-sep">&middot;</span>
+                  <span class="mono" id="insp-odometer">32,450.2 km</span>
                 </div>
               </div>
             </div>
 
-            <div class="physics-factors-row">
-              <div class="factor-chip">
-                <span class="factor-name">SoH Factor</span>
-                <span class="factor-val mono" id="insp-factor-soh">0.96x</span>
+            <!-- Active BMS Safety Alerts Banner (if any) -->
+            <div class="inspector-alerts-box hidden" id="insp-alerts-box"></div>
+
+            <!-- Range Estimation & Physics Factors Strip -->
+            <div class="insp-card diag-range-card">
+              <div class="insp-card-header">
+                <span class="insp-card-title">Range Estimation &middot; Static vs. Physics-Adjusted</span>
+                <span class="insp-delta-pill mono" id="insp-range-delta">-0.0 km</span>
               </div>
-              <div class="factor-chip">
-                <span class="factor-name">Load Factor</span>
-                <span class="factor-val mono" id="insp-factor-power">1.00x</span>
+
+              <div class="diag-range-layout">
+                <div class="range-comparison-grid">
+                  <div class="range-metric">
+                    <span class="range-label">Static Range (Ideal)</span>
+                    <div class="range-val-row">
+                      <span class="range-val mono" id="insp-static-range">0.0</span>
+                      <span class="range-unit">km</span>
+                    </div>
+                    <div class="range-bar-track">
+                      <div class="range-bar-fill static-fill" id="insp-static-bar" style="width: 75%"></div>
+                    </div>
+                  </div>
+
+                  <div class="range-metric">
+                    <span class="range-label">True Physics Range</span>
+                    <div class="range-val-row">
+                      <span class="range-val mono highlight-val" id="insp-true-range">0.0</span>
+                      <span class="range-unit">km</span>
+                    </div>
+                    <div class="range-bar-track">
+                      <div class="range-bar-fill true-fill" id="insp-true-bar" style="width: 70%"></div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="physics-factors-row">
+                  <div class="factor-chip">
+                    <span class="factor-name">SoH Factor</span>
+                    <span class="factor-val mono" id="insp-factor-soh">0.96x</span>
+                  </div>
+                  <div class="factor-chip">
+                    <span class="factor-name">Load Factor</span>
+                    <span class="factor-val mono" id="insp-factor-power">1.00x</span>
+                  </div>
+                  <div class="factor-chip">
+                    <span class="factor-name">Thermal Factor</span>
+                    <span class="factor-val mono" id="insp-factor-temp">0.98x</span>
+                  </div>
+                  <div class="factor-chip">
+                    <span class="factor-name">Efficiency</span>
+                    <span class="factor-val mono" id="insp-efficiency">6.2 km/kWh</span>
+                  </div>
+                </div>
               </div>
-              <div class="factor-chip">
-                <span class="factor-name">Thermal Factor</span>
-                <span class="factor-val mono" id="insp-factor-temp">0.98x</span>
+            </div>
+
+            <!-- Side-by-Side Real-Time Charts -->
+            <div class="diag-charts-grid">
+              <!-- Left Chart: SoC (%) & Power (kW) [30 Samples] -->
+              <div class="insp-card diag-chart-card">
+                <div class="insp-card-header">
+                  <span class="insp-card-title">Charge &amp; Power &middot; 30-Sample Window</span>
+                  <span class="insp-sub-tag mono" id="insp-live-speed">0.0 km/h</span>
+                </div>
+                <div class="chart-container diag-chart-box">
+                  <canvas id="telemetry-chart"></canvas>
+                </div>
               </div>
-              <div class="factor-chip">
-                <span class="factor-name">Efficiency</span>
-                <span class="factor-val mono" id="insp-efficiency">6.2 km/kWh</span>
+
+              <!-- Right Chart: BMS Safety Imbalance (mV) & Max Temp (°C) [60 Samples] -->
+              <div class="insp-card diag-chart-card">
+                <div class="insp-card-header">
+                  <span class="insp-card-title">BMS Safety &middot; 60-Sample Window</span>
+                  <div class="bms-chart-header-controls">
+                    <span class="insp-sub-tag mono" id="insp-bms-chart-tag">WARN 42°C / CRIT 45°C &middot; 65mV</span>
+                    <div
+                      class="profile-toggle-pill mono"
+                      id="threshold-profile-toggle"
+                      title="Demo: calibrated to live simulator | OEM: production EV BMS limits"
+                    >
+                      <button type="button" class="profile-opt active" data-profile="DEMO">DEMO</button>
+                      <button type="button" class="profile-opt" data-profile="OEM">OEM</button>
+                    </div>
+                  </div>
+                </div>
+                <div class="chart-container diag-chart-box">
+                  <canvas id="bms-safety-chart"></canvas>
+                </div>
+              </div>
+            </div>
+
+            <!-- 6 BMS Health & Pack Diagnostics Cards Underneath -->
+            <div class="insp-card">
+              <div class="insp-card-header">
+                <span class="insp-card-title">BMS Health &amp; Pack Diagnostics</span>
+                <span class="insp-sub-tag mono" id="insp-pack-power">0.00 kW</span>
+              </div>
+
+              <div class="bms-grid diag-bms-grid">
+                <div class="bms-cell">
+                  <span class="bms-label">State of Health (SoH)</span>
+                  <span class="bms-value mono" id="insp-soh">96.0%</span>
+                  <span class="bms-sub mono" id="insp-capacity">Cap: 40.5 kWh</span>
+                </div>
+
+                <div class="bms-cell">
+                  <span class="bms-label">Battery Temp (Avg / Max)</span>
+                  <span class="bms-value mono" id="insp-temp">37.0°C / 40.0°C</span>
+                  <span class="bms-sub mono" id="insp-temp-min">Min: 34.0°C</span>
+                </div>
+
+                <div class="bms-cell">
+                  <span class="bms-label">Cell Voltage Imbalance</span>
+                  <span class="bms-value mono" id="insp-imbalance">24.0 mV</span>
+                  <span class="bms-sub mono" id="insp-cell-voltages">3.450V – 3.474V</span>
+                </div>
+
+                <div class="bms-cell">
+                  <span class="bms-label">Thermal Cooling Delta</span>
+                  <span class="bms-value mono" id="insp-cooling-delta">+4.30°C</span>
+                  <span class="bms-sub mono" id="insp-coolant-in-out">In 28.5°C / Out 32.8°C</span>
+                </div>
+
+                <div class="bms-cell">
+                  <span class="bms-label">Battery Cycle Count</span>
+                  <span class="bms-value mono" id="insp-cycles">486</span>
+                  <span class="bms-sub mono" id="insp-lifetime-energy">1250.5 kWh Chg</span>
+                </div>
+
+                <div class="bms-cell">
+                  <span class="bms-label">Regen Energy Captured</span>
+                  <span class="bms-value mono" id="insp-regen">2.40 kWh</span>
+                  <span class="bms-sub mono" id="insp-voltage-current">363.3V @ 28.5A</span>
+                </div>
               </div>
             </div>
           </div>
+        </section>
 
-          <!-- 2. LIVE SPARKLINE CHART (LAST 30 UPDATES: SOC % & POWER DRAW kW) -->
-          <div class="insp-card">
-            <div class="insp-card-header">
-              <span class="insp-card-title">Charge &amp; Power &middot; 30-Sample Window</span>
-              <span class="insp-sub-tag mono" id="insp-live-speed">0.0 km/h</span>
-            </div>
-            <div class="chart-container">
-              <canvas id="telemetry-chart"></canvas>
-            </div>
-          </div>
+        <!-- ===============================================================
+             VIEW 3: ALERTS (DEDICATED INCIDENT LOG & MANAGEMENT)
+             =============================================================== -->
+        <section class="view-pane" id="view-alerts">
+          <div class="alerts-view-container">
+            <div class="alerts-view-header">
+              <div class="alerts-title-block">
+                <h2 class="alerts-main-title">BMS Safety Incident Log</h2>
+                <span class="alerts-subtitle">Deduplicated thermal and cell voltage imbalance anomalies (2-sample persistence)</span>
+              </div>
 
-          <!-- 2B. BMS SAFETY TELEMETRY CHART (LAST 60 SAMPLES: CELL IMBALANCE mV & MAX TEMP °C) -->
-          <div class="insp-card">
-            <div class="insp-card-header">
-              <span class="insp-card-title">BMS Safety &middot; 60-Sample Window</span>
-              <div class="bms-chart-header-controls">
-                <span class="insp-sub-tag mono" id="insp-bms-chart-tag">WARN 42°C / CRIT 45°C &middot; 65mV</span>
-                <div
-                  class="profile-toggle-pill mono"
-                  id="threshold-profile-toggle"
-                  title="Demo: calibrated to live simulator | OEM: production EV BMS limits"
-                >
-                  <button type="button" class="profile-opt active" data-profile="DEMO">DEMO</button>
-                  <button type="button" class="profile-opt" data-profile="OEM">OEM</button>
+              <div class="alerts-controls-block">
+                <div class="filter-pills" id="alert-severity-filters">
+                  <button type="button" class="filter-pill active" data-severity="ALL">All</button>
+                  <button type="button" class="filter-pill" data-severity="CRITICAL">Critical</button>
+                  <button type="button" class="filter-pill" data-severity="WARNING">Warning</button>
                 </div>
+                <span class="section-count mono alert-count" id="alert-feed-count">0</span>
+                <button type="button" class="clear-btn" id="ack-all-alerts-btn">Acknowledge All</button>
+                <button type="button" class="clear-btn" id="clear-alerts-btn">Clear Log</button>
               </div>
             </div>
-            <div class="chart-container">
-              <canvas id="bms-safety-chart"></canvas>
-            </div>
-          </div>
 
-          <!-- 3. BMS HEALTH & THERMAL DIAGNOSTICS GRID -->
-          <div class="insp-card">
-            <div class="insp-card-header">
-              <span class="insp-card-title">BMS Health &amp; Pack Diagnostics</span>
-              <span class="insp-sub-tag mono" id="insp-pack-power">0.00 kW</span>
-            </div>
-
-            <div class="bms-grid">
-              <div class="bms-cell">
-                <span class="bms-label">State of Health (SoH)</span>
-                <span class="bms-value mono" id="insp-soh">96.0%</span>
-                <span class="bms-sub mono" id="insp-capacity">Cap: 40.5 kWh</span>
+            <div class="alerts-table-card">
+              <div class="alerts-table-head">
+                <span>SEVERITY</span>
+                <span>VEHICLE</span>
+                <span>FAULT &amp; LATEST READING</span>
+                <span>OCCURRENCES</span>
+                <span>LAST UPDATED</span>
+                <span class="align-right">ACTIONS</span>
               </div>
-
-              <div class="bms-cell">
-                <span class="bms-label">Battery Temp (Avg / Max)</span>
-                <span class="bms-value mono" id="insp-temp">37.0°C / 40.0°C</span>
-                <span class="bms-sub mono" id="insp-temp-min">Min: 34.0°C</span>
-              </div>
-
-              <div class="bms-cell">
-                <span class="bms-label">Cell Voltage Imbalance</span>
-                <span class="bms-value mono" id="insp-imbalance">24.0 mV</span>
-                <span class="bms-sub mono" id="insp-cell-voltages">3.450V – 3.474V</span>
-              </div>
-
-              <div class="bms-cell">
-                <span class="bms-label">Thermal Cooling Delta</span>
-                <span class="bms-value mono" id="insp-cooling-delta">+4.30°C</span>
-                <span class="bms-sub mono" id="insp-coolant-in-out">In 28.5°C / Out 32.8°C</span>
-              </div>
-
-              <div class="bms-cell">
-                <span class="bms-label">Battery Cycle Count</span>
-                <span class="bms-value mono" id="insp-cycles">486</span>
-                <span class="bms-sub mono" id="insp-lifetime-energy">1250.5 kWh Chg</span>
-              </div>
-
-              <div class="bms-cell">
-                <span class="bms-label">Regen Energy Captured</span>
-                <span class="bms-value mono" id="insp-regen">2.40 kWh</span>
-                <span class="bms-sub mono" id="insp-voltage-current">363.3V @ 28.5A</span>
+              <div class="alert-feed" id="alert-feed">
+                <div class="empty-state">Monitoring BMS telemetry for thermal and cell anomalies.</div>
               </div>
             </div>
           </div>
-        </div>
-      </aside>
+        </section>
+      </div>
     </div>
   </div>
 
