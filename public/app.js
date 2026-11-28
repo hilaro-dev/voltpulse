@@ -19,10 +19,31 @@
   const MAX_HISTORY_POINTS = 30;
   const MAX_BMS_HISTORY_POINTS = 60;
   const PERSISTENCE_TICKS = 2;
-  const TEMP_WARN_C = 42;
-  const TEMP_CRIT_C = 45;
-  const IMB_WARN_MV = 58;
-  const IMB_CRIT_MV = 65;
+
+  const THRESHOLD_PROFILES = {
+    DEMO: {
+      tempWarnC: 42,
+      tempCritC: 45,
+      imbWarnMv: 58,
+      imbCritMv: 65,
+      yImbMax: 80,
+      yTempMax: 50
+    },
+    OEM: {
+      tempWarnC: 48,
+      tempCritC: 55,
+      imbWarnMv: 80,
+      imbCritMv: 100,
+      yImbMax: 120,
+      yTempMax: 60
+    }
+  };
+
+  let activeThresholdProfile = 'DEMO';
+  let TEMP_WARN_C = THRESHOLD_PROFILES.DEMO.tempWarnC;
+  let TEMP_CRIT_C = THRESHOLD_PROFILES.DEMO.tempCritC;
+  let IMB_WARN_MV = THRESHOLD_PROFILES.DEMO.imbWarnMv;
+  let IMB_CRIT_MV = THRESHOLD_PROFILES.DEMO.imbCritMv;
 
   const BENGALURU_CENTER = [12.9820, 77.6020];
   const DEFAULT_ZOOM = 12;
@@ -360,13 +381,35 @@
 
       const bmsThresholdLinesPlugin = {
         id: 'bmsThresholdLines',
+        beforeDatasetsDraw(chart) {
+          const { ctx: c, chartArea, scales } = chart;
+          if (!chartArea || !scales.yTemp) return;
+
+          const yTempCritPx = scales.yTemp.getPixelForValue(TEMP_CRIT_C);
+          const yTempWarnPx = scales.yTemp.getPixelForValue(TEMP_WARN_C);
+          const bandTop = Math.max(chartArea.top, Math.min(yTempCritPx, yTempWarnPx));
+          const bandBottom = Math.min(chartArea.bottom, Math.max(yTempCritPx, yTempWarnPx));
+
+          if (bandBottom > bandTop) {
+            c.save();
+            // Soft translucent red/coral fill matching Max Temp color family
+            c.fillStyle = 'rgba(244, 63, 94, 0.08)';
+            c.fillRect(
+              chartArea.left,
+              bandTop,
+              chartArea.right - chartArea.left,
+              bandBottom - bandTop
+            );
+            c.restore();
+          }
+        },
         afterDatasetsDraw(chart) {
           const { ctx: c, chartArea, scales } = chart;
           if (!chartArea || !scales.yImbalance || !scales.yTemp) return;
 
           c.save();
 
-          // 1. Critical Cell Imbalance cutoff (65 mV on left Y-axis)
+          // 1. Critical Cell Imbalance cutoff (left Y-axis, amber)
           const yImbPx = scales.yImbalance.getPixelForValue(IMB_CRIT_MV);
           if (yImbPx >= chartArea.top && yImbPx <= chartArea.bottom) {
             c.beginPath();
@@ -380,24 +423,41 @@
             c.font = "9px 'JetBrains Mono', monospace";
             c.fillStyle = 'rgba(245, 158, 11, 0.85)';
             c.textAlign = 'left';
-            c.fillText(`${IMB_CRIT_MV}mV`, chartArea.left + 4, yImbPx - 3);
+            c.fillText(`${IMB_CRIT_MV}mV CRIT`, chartArea.left + 4, yImbPx - 3);
           }
 
-          // 2. Critical Max Pack Temp cutoff (45°C on right Y-axis)
-          const yTempPx = scales.yTemp.getPixelForValue(TEMP_CRIT_C);
-          if (yTempPx >= chartArea.top && yTempPx <= chartArea.bottom) {
+          // 2. Critical Max Pack Temp cutoff (right Y-axis, coral/red)
+          const yTempCritPx = scales.yTemp.getPixelForValue(TEMP_CRIT_C);
+          if (yTempCritPx >= chartArea.top && yTempCritPx <= chartArea.bottom) {
             c.beginPath();
             c.setLineDash([4, 4]);
-            c.strokeStyle = 'rgba(244, 63, 94, 0.55)';
+            c.strokeStyle = 'rgba(244, 63, 94, 0.65)';
             c.lineWidth = 1.2;
-            c.moveTo(chartArea.left, yTempPx);
-            c.lineTo(chartArea.right, yTempPx);
+            c.moveTo(chartArea.left, yTempCritPx);
+            c.lineTo(chartArea.right, yTempCritPx);
+            c.stroke();
+
+            c.font = "9px 'JetBrains Mono', monospace";
+            c.fillStyle = 'rgba(244, 63, 94, 0.90)';
+            c.textAlign = 'right';
+            c.fillText(`${TEMP_CRIT_C}°C CRIT`, chartArea.right - 4, yTempCritPx - 3);
+          }
+
+          // 3. Warning Max Pack Temp cutoff (dotted reference line on right Y-axis, soft red/coral matching Max Temp)
+          const yTempWarnPx = scales.yTemp.getPixelForValue(TEMP_WARN_C);
+          if (yTempWarnPx >= chartArea.top && yTempWarnPx <= chartArea.bottom) {
+            c.beginPath();
+            c.setLineDash([2, 3]);
+            c.strokeStyle = 'rgba(244, 63, 94, 0.60)';
+            c.lineWidth = 1.1;
+            c.moveTo(chartArea.left, yTempWarnPx);
+            c.lineTo(chartArea.right, yTempWarnPx);
             c.stroke();
 
             c.font = "9px 'JetBrains Mono', monospace";
             c.fillStyle = 'rgba(244, 63, 94, 0.85)';
             c.textAlign = 'right';
-            c.fillText(`${TEMP_CRIT_C}°C`, chartArea.right - 4, yTempPx - 3);
+            c.fillText(`${TEMP_WARN_C}°C WARN`, chartArea.right - 4, yTempWarnPx + 10);
           }
 
           c.restore();
@@ -478,12 +538,12 @@
             yImbalance: {
               type: 'linear',
               position: 'left',
-              suggestedMin: 10,
-              suggestedMax: 80,
+              min: 0,
+              max: 80,
               grid: { color: 'rgba(255, 255, 255, 0.05)' },
               ticks: {
                 color: '#f59e0b',
-                maxTicksLimit: 5,
+                stepSize: 20,
                 font: { family: "'JetBrains Mono', monospace", size: 9 },
                 callback: (v) => `${v}mV`
               }
@@ -491,12 +551,12 @@
             yTemp: {
               type: 'linear',
               position: 'right',
-              suggestedMin: 28,
-              suggestedMax: 52,
+              min: 30,
+              max: 50,
               grid: { drawOnChartArea: false },
               ticks: {
                 color: '#f43f5e',
-                maxTicksLimit: 5,
+                stepSize: 5,
                 font: { family: "'JetBrains Mono', monospace", size: 9 },
                 callback: (v) => `${v}°C`
               }
@@ -508,6 +568,79 @@
   }
 
   initSparklineChart();
+
+  // -------------------------------------------------------------------------
+  // Threshold Profile Toggle (DEMO vs. OEM)
+  // -------------------------------------------------------------------------
+  const elThresholdProfileToggle = document.getElementById('threshold-profile-toggle');
+  const elBmsChartTag = document.getElementById('insp-bms-chart-tag');
+
+  function applyThresholdProfile(profileKey) {
+    const profile = THRESHOLD_PROFILES[profileKey];
+    if (!profile) return;
+
+    activeThresholdProfile = profileKey;
+    TEMP_WARN_C = profile.tempWarnC;
+    TEMP_CRIT_C = profile.tempCritC;
+    IMB_WARN_MV = profile.imbWarnMv;
+    IMB_CRIT_MV = profile.imbCritMv;
+
+    if (elBmsChartTag) {
+      elBmsChartTag.innerHTML = `WARN ${TEMP_WARN_C}°C / CRIT ${TEMP_CRIT_C}°C &middot; ${IMB_CRIT_MV}mV`;
+    }
+
+    if (elThresholdProfileToggle) {
+      for (const btn of elThresholdProfileToggle.querySelectorAll('.profile-opt')) {
+        btn.classList.toggle('active', btn.dataset.profile === profileKey);
+      }
+    }
+
+    // Re-evaluate 2-tick persistence across all vehicles using their recorded history under the new thresholds
+    bmsPersistence.clear();
+    alertFeedItems = [];
+
+    for (const [assetId, v] of vehicles.entries()) {
+      const pState = {
+        temp: createMetricPersistenceState(),
+        imbalance: createMetricPersistenceState()
+      };
+      const hist = vehicleHistory.get(assetId) || [];
+      if (hist.length > 0) {
+        for (const sample of hist) {
+          stepMetricPersistence(pState.temp, sample.tempMaxC, TEMP_WARN_C, TEMP_CRIT_C);
+          stepMetricPersistence(pState.imbalance, sample.imbalanceMv, IMB_WARN_MV, IMB_CRIT_MV);
+        }
+      } else {
+        const { tempMax, imbalanceMv } = getVehicleMetrics(v);
+        stepMetricPersistence(pState.temp, tempMax, TEMP_WARN_C, TEMP_CRIT_C);
+        stepMetricPersistence(pState.imbalance, imbalanceMv, IMB_WARN_MV, IMB_CRIT_MV);
+      }
+      bmsPersistence.set(assetId, pState);
+      updateVehicleMarker(v);
+      ingestAlertsFromTelemetry(v);
+    }
+
+    if (bmsSafetyChart) {
+      bmsSafetyChart.options.scales.yImbalance.max = profile.yImbMax;
+      bmsSafetyChart.options.scales.yTemp.max = profile.yTempMax;
+      bmsSafetyChart.update('none');
+    }
+
+    updateTopKpis();
+    renderFleetList();
+    renderAlertFeed();
+    updateInspectorPanel();
+  }
+
+  if (elThresholdProfileToggle) {
+    elThresholdProfileToggle.addEventListener('click', (e) => {
+      const btn = e.target.closest('.profile-opt');
+      if (!btn || !btn.dataset.profile) return;
+      if (btn.dataset.profile !== activeThresholdProfile) {
+        applyThresholdProfile(btn.dataset.profile);
+      }
+    });
+  }
 
   // -------------------------------------------------------------------------
   // Vehicle Map Marker Creation & Smooth Updates

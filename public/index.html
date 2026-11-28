@@ -246,8 +246,18 @@
           <!-- 2B. BMS SAFETY TELEMETRY CHART (LAST 60 SAMPLES: CELL IMBALANCE mV & MAX TEMP °C) -->
           <div class="insp-card">
             <div class="insp-card-header">
-              <span class="insp-card-title">BMS SAFETY TELEMETRY // IMBALANCE (mV) &amp; MAX TEMP (°C) [60 SAMPLES]</span>
-              <span class="insp-sub-tag mono" id="insp-bms-chart-tag">CRIT: 65mV / 45°C</span>
+              <span class="insp-card-title">BMS SAFETY // IMBALANCE (mV) &amp; MAX TEMP (°C) [60 SAMPLES]</span>
+              <div class="bms-chart-header-controls">
+                <span class="insp-sub-tag mono" id="insp-bms-chart-tag">WARN 42°C / CRIT 45°C &middot; 65mV</span>
+                <div
+                  class="profile-toggle-pill mono"
+                  id="threshold-profile-toggle"
+                  title="Demo: calibrated to live simulator | OEM: production EV BMS limits"
+                >
+                  <button type="button" class="profile-opt active" data-profile="DEMO">DEMO</button>
+                  <button type="button" class="profile-opt" data-profile="OEM">OEM</button>
+                </div>
+              </div>
             </div>
             <div class="chart-container">
               <canvas id="bms-safety-chart"></canvas>
