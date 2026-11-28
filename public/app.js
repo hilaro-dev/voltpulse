@@ -14,8 +14,10 @@
   let activeFilter = 'ALL';
   let currentMockMode = true;
   let telemetryChart = null;
+  let bmsSafetyChart = null;
 
   const MAX_HISTORY_POINTS = 30;
+  const MAX_BMS_HISTORY_POINTS = 60;
   const PERSISTENCE_TICKS = 2;
   const TEMP_WARN_C = 42;
   const TEMP_CRIT_C = 45;
@@ -350,6 +352,159 @@
         }
       }
     });
+
+    // Second Chart: BMS Safety Telemetry (Cell Imbalance mV & Max Temp °C over last 60 samples)
+    const bmsCanvas = document.getElementById('bms-safety-chart');
+    if (bmsCanvas) {
+      const bmsCtx = bmsCanvas.getContext('2d');
+
+      const bmsThresholdLinesPlugin = {
+        id: 'bmsThresholdLines',
+        afterDatasetsDraw(chart) {
+          const { ctx: c, chartArea, scales } = chart;
+          if (!chartArea || !scales.yImbalance || !scales.yTemp) return;
+
+          c.save();
+
+          // 1. Critical Cell Imbalance cutoff (65 mV on left Y-axis)
+          const yImbPx = scales.yImbalance.getPixelForValue(IMB_CRIT_MV);
+          if (yImbPx >= chartArea.top && yImbPx <= chartArea.bottom) {
+            c.beginPath();
+            c.setLineDash([4, 4]);
+            c.strokeStyle = 'rgba(245, 158, 11, 0.55)';
+            c.lineWidth = 1.2;
+            c.moveTo(chartArea.left, yImbPx);
+            c.lineTo(chartArea.right, yImbPx);
+            c.stroke();
+
+            c.font = "9px 'JetBrains Mono', monospace";
+            c.fillStyle = 'rgba(245, 158, 11, 0.85)';
+            c.textAlign = 'left';
+            c.fillText(`${IMB_CRIT_MV}mV`, chartArea.left + 4, yImbPx - 3);
+          }
+
+          // 2. Critical Max Pack Temp cutoff (45°C on right Y-axis)
+          const yTempPx = scales.yTemp.getPixelForValue(TEMP_CRIT_C);
+          if (yTempPx >= chartArea.top && yTempPx <= chartArea.bottom) {
+            c.beginPath();
+            c.setLineDash([4, 4]);
+            c.strokeStyle = 'rgba(244, 63, 94, 0.55)';
+            c.lineWidth = 1.2;
+            c.moveTo(chartArea.left, yTempPx);
+            c.lineTo(chartArea.right, yTempPx);
+            c.stroke();
+
+            c.font = "9px 'JetBrains Mono', monospace";
+            c.fillStyle = 'rgba(244, 63, 94, 0.85)';
+            c.textAlign = 'right';
+            c.fillText(`${TEMP_CRIT_C}°C`, chartArea.right - 4, yTempPx - 3);
+          }
+
+          c.restore();
+        }
+      };
+
+      bmsSafetyChart = new Chart(bmsCtx, {
+        type: 'line',
+        plugins: [bmsThresholdLinesPlugin],
+        data: {
+          labels: [],
+          datasets: [
+            {
+              label: 'Imbalance (mV)',
+              data: [],
+              borderColor: '#f59e0b',
+              backgroundColor: 'rgba(245, 158, 11, 0.10)',
+              borderWidth: 2,
+              pointRadius: 0,
+              tension: 0.3,
+              fill: true,
+              yAxisID: 'yImbalance'
+            },
+            {
+              label: 'Max Temp (°C)',
+              data: [],
+              borderColor: '#f43f5e',
+              backgroundColor: 'rgba(244, 63, 94, 0.05)',
+              borderWidth: 1.8,
+              pointRadius: 0,
+              tension: 0.3,
+              fill: false,
+              yAxisID: 'yTemp'
+            }
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          animation: false,
+          interaction: {
+            mode: 'index',
+            intersect: false
+          },
+          plugins: {
+            legend: {
+              display: true,
+              position: 'top',
+              align: 'end',
+              labels: {
+                color: '#94a3b8',
+                boxWidth: 10,
+                boxHeight: 2,
+                font: {
+                  family: "'JetBrains Mono', monospace",
+                  size: 10
+                }
+              }
+            },
+            tooltip: {
+              backgroundColor: 'rgba(11, 15, 23, 0.95)',
+              borderColor: 'rgba(255, 255, 255, 0.14)',
+              borderWidth: 1,
+              titleFont: { family: "'JetBrains Mono', monospace", size: 10 },
+              bodyFont: { family: "'JetBrains Mono', monospace", size: 11 }
+            }
+          },
+          scales: {
+            x: {
+              display: true,
+              grid: { color: 'rgba(255, 255, 255, 0.04)' },
+              ticks: {
+                color: '#64748b',
+                maxTicksLimit: 5,
+                font: { family: "'JetBrains Mono', monospace", size: 9 }
+              }
+            },
+            yImbalance: {
+              type: 'linear',
+              position: 'left',
+              suggestedMin: 10,
+              suggestedMax: 80,
+              grid: { color: 'rgba(255, 255, 255, 0.05)' },
+              ticks: {
+                color: '#f59e0b',
+                maxTicksLimit: 5,
+                font: { family: "'JetBrains Mono', monospace", size: 9 },
+                callback: (v) => `${v}mV`
+              }
+            },
+            yTemp: {
+              type: 'linear',
+              position: 'right',
+              suggestedMin: 28,
+              suggestedMax: 52,
+              grid: { drawOnChartArea: false },
+              ticks: {
+                color: '#f43f5e',
+                maxTicksLimit: 5,
+                font: { family: "'JetBrains Mono', monospace", size: 9 },
+                callback: (v) => `${v}°C`
+              }
+            }
+          }
+        }
+      });
+    }
   }
 
   initSparklineChart();
@@ -408,7 +563,7 @@
   }
 
   // -------------------------------------------------------------------------
-  // Record Vehicle History (Last 30 Samples for Sparkline)
+  // Record Vehicle History (Last 60 Samples for BMS Safety & 30 for SoC/Power)
   // -------------------------------------------------------------------------
   function pushVehicleHistorySample(v) {
     const id = v.asset_id;
@@ -420,9 +575,16 @@
     const timeLabel = dateObj.toTimeString().slice(0, 8);
     const soc = Number(v.battery?.state_of_charge_pct ?? 0);
     const powerKw = Number(v.live_power_kw ?? v.intelligence?.live_power_kw ?? 0);
+    const { tempMax, imbalanceMv } = getVehicleMetrics(v);
 
-    hist.push({ timeLabel, soc, powerKw });
-    if (hist.length > MAX_HISTORY_POINTS) {
+    hist.push({
+      timeLabel,
+      soc,
+      powerKw,
+      imbalanceMv,
+      tempMaxC: tempMax
+    });
+    if (hist.length > MAX_BMS_HISTORY_POINTS) {
       hist.shift();
     }
   }
@@ -879,10 +1041,17 @@
 
     const hist = vehicleHistory.get(v.asset_id) || [];
     if (telemetryChart) {
-      telemetryChart.data.labels = hist.map((h) => h.timeLabel);
-      telemetryChart.data.datasets[0].data = hist.map((h) => h.soc);
-      telemetryChart.data.datasets[1].data = hist.map((h) => h.powerKw);
+      const socHist = hist.slice(-MAX_HISTORY_POINTS);
+      telemetryChart.data.labels = socHist.map((h) => h.timeLabel);
+      telemetryChart.data.datasets[0].data = socHist.map((h) => h.soc);
+      telemetryChart.data.datasets[1].data = socHist.map((h) => h.powerKw);
       telemetryChart.update('none');
+    }
+    if (bmsSafetyChart) {
+      bmsSafetyChart.data.labels = hist.map((h) => h.timeLabel);
+      bmsSafetyChart.data.datasets[0].data = hist.map((h) => h.imbalanceMv);
+      bmsSafetyChart.data.datasets[1].data = hist.map((h) => h.tempMaxC);
+      bmsSafetyChart.update('none');
     }
 
     // 3. BMS Health Grid
