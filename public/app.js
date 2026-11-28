@@ -285,19 +285,19 @@
             label: 'SoC (%)',
             data: [],
             borderColor: '#10b981',
-            backgroundColor: 'rgba(16, 185, 129, 0.12)',
-            borderWidth: 2,
+            backgroundColor: 'transparent',
+            borderWidth: 1.75,
             pointRadius: 0,
             tension: 0.3,
-            fill: true,
+            fill: false,
             yAxisID: 'ySoc'
           },
           {
             label: 'Power (kW)',
             data: [],
-            borderColor: '#38bdf8',
-            backgroundColor: 'rgba(56, 189, 248, 0.05)',
-            borderWidth: 1.8,
+            borderColor: '#3b82f6',
+            backgroundColor: 'transparent',
+            borderWidth: 1.75,
             pointRadius: 0,
             tension: 0.3,
             fill: false,
@@ -319,18 +319,18 @@
             position: 'top',
             align: 'end',
             labels: {
-              color: '#94a3b8',
+              color: '#a1a1aa',
               boxWidth: 10,
               boxHeight: 2,
               font: {
-                family: "'JetBrains Mono', monospace",
+                family: "'Inter', sans-serif",
                 size: 10
               }
             }
           },
           tooltip: {
-            backgroundColor: 'rgba(11, 15, 23, 0.95)',
-            borderColor: 'rgba(255, 255, 255, 0.14)',
+            backgroundColor: '#141518',
+            borderColor: '#26282e',
             borderWidth: 1,
             titleFont: { family: "'JetBrains Mono', monospace", size: 10 },
             bodyFont: { family: "'JetBrains Mono', monospace", size: 11 }
@@ -339,9 +339,9 @@
         scales: {
           x: {
             display: true,
-            grid: { color: 'rgba(255, 255, 255, 0.04)' },
+            grid: { color: '#22242a' },
             ticks: {
-              color: '#64748b',
+              color: '#71717a',
               maxTicksLimit: 5,
               font: { family: "'JetBrains Mono', monospace", size: 9 }
             }
@@ -351,9 +351,9 @@
             position: 'left',
             min: 0,
             max: 100,
-            grid: { color: 'rgba(255, 255, 255, 0.05)' },
+            grid: { color: '#22242a' },
             ticks: {
-              color: '#10b981',
+              color: '#71717a',
               stepSize: 25,
               font: { family: "'JetBrains Mono', monospace", size: 9 },
               callback: (v) => `${v}%`
@@ -364,7 +364,7 @@
             position: 'right',
             grid: { drawOnChartArea: false },
             ticks: {
-              color: '#38bdf8',
+              color: '#71717a',
               maxTicksLimit: 5,
               font: { family: "'JetBrains Mono', monospace", size: 9 },
               callback: (v) => `${v}kW`
@@ -474,19 +474,19 @@
               label: 'Imbalance (mV)',
               data: [],
               borderColor: '#f59e0b',
-              backgroundColor: 'rgba(245, 158, 11, 0.10)',
-              borderWidth: 2,
+              backgroundColor: 'transparent',
+              borderWidth: 1.75,
               pointRadius: 0,
               tension: 0.3,
-              fill: true,
+              fill: false,
               yAxisID: 'yImbalance'
             },
             {
               label: 'Max Temp (°C)',
               data: [],
               borderColor: '#f43f5e',
-              backgroundColor: 'rgba(244, 63, 94, 0.05)',
-              borderWidth: 1.8,
+              backgroundColor: 'transparent',
+              borderWidth: 1.75,
               pointRadius: 0,
               tension: 0.3,
               fill: false,
@@ -508,18 +508,18 @@
               position: 'top',
               align: 'end',
               labels: {
-                color: '#94a3b8',
+                color: '#a1a1aa',
                 boxWidth: 10,
                 boxHeight: 2,
                 font: {
-                  family: "'JetBrains Mono', monospace",
+                  family: "'Inter', sans-serif",
                   size: 10
                 }
               }
             },
             tooltip: {
-              backgroundColor: 'rgba(11, 15, 23, 0.95)',
-              borderColor: 'rgba(255, 255, 255, 0.14)',
+              backgroundColor: '#141518',
+              borderColor: '#26282e',
               borderWidth: 1,
               titleFont: { family: "'JetBrains Mono', monospace", size: 10 },
               bodyFont: { family: "'JetBrains Mono', monospace", size: 11 }
@@ -528,9 +528,9 @@
           scales: {
             x: {
               display: true,
-              grid: { color: 'rgba(255, 255, 255, 0.04)' },
+              grid: { color: '#22242a' },
               ticks: {
-                color: '#64748b',
+                color: '#71717a',
                 maxTicksLimit: 5,
                 font: { family: "'JetBrains Mono', monospace", size: 9 }
               }
@@ -540,9 +540,9 @@
               position: 'left',
               min: 0,
               max: 80,
-              grid: { color: 'rgba(255, 255, 255, 0.05)' },
+              grid: { color: '#22242a' },
               ticks: {
-                color: '#f59e0b',
+                color: '#71717a',
                 stepSize: 20,
                 font: { family: "'JetBrains Mono', monospace", size: 9 },
                 callback: (v) => `${v}mV`
@@ -555,7 +555,7 @@
               max: 50,
               grid: { drawOnChartArea: false },
               ticks: {
-                color: '#f43f5e',
+                color: '#71717a',
                 stepSize: 5,
                 font: { family: "'JetBrains Mono', monospace", size: 9 },
                 callback: (v) => `${v}°C`
@@ -733,7 +733,7 @@
     if (count === 0) {
       elKpiAvgSoc.textContent = '0.0%';
       elKpiActiveAlerts.textContent = '0';
-      elKpiCriticalSub.textContent = '0 CRIT';
+      elKpiCriticalSub.textContent = '0 crit';
       elKpiTotalRegen.textContent = '0.00';
       return;
     }
@@ -759,8 +759,8 @@
     elKpiAvgSoc.textContent = `${avgSoc.toFixed(1)}%`;
     elKpiActiveAlerts.textContent = String(alertVehicles);
     elKpiActiveAlerts.style.color =
-      criticalVehicles > 0 ? '#ef4444' : alertVehicles > 0 ? '#f59e0b' : '#f1f5f9';
-    elKpiCriticalSub.textContent = `${criticalVehicles} CRIT`;
+      criticalVehicles > 0 ? '#ef4444' : alertVehicles > 0 ? '#f59e0b' : '#f4f4f5';
+    elKpiCriticalSub.textContent = `${criticalVehicles} crit`;
     elKpiTotalRegen.textContent = totalRegen.toFixed(2);
   }
 
@@ -774,16 +774,16 @@
     if (currentMockMode || mode === 'LOCAL SIMULATOR') {
       elConnectionBadge.classList.add('simulator');
       elConnectionText.textContent = 'LOCAL SIMULATOR';
-      elModeSwitchBtn.textContent = 'USE KAFKA LIVE';
+      elModeSwitchBtn.textContent = 'Use Kafka Live';
     } else {
       if (kafkaConnected) {
         elConnectionBadge.classList.add('kafka-live');
         elConnectionText.textContent = 'KAFKA LIVE';
       } else {
         elConnectionBadge.classList.add('kafka-connecting');
-        elConnectionText.textContent = 'KAFKA LIVE (RECONNECTING)';
+        elConnectionText.textContent = 'KAFKA RECONNECTING';
       }
-      elModeSwitchBtn.textContent = 'USE SIMULATOR';
+      elModeSwitchBtn.textContent = 'Use Simulator';
     }
   }
 
@@ -871,11 +871,11 @@
           </div>
         </div>
 
-        <div class="vc-bottom mono">
-          <span class="vc-metric-pair">TRUE RANGE: <strong>${trueRange.toFixed(1)} km</strong></span>
-          <span class="vc-metric-pair">${
+        <div class="vc-bottom">
+          <span class="vc-metric-pair">True Range <strong class="mono">${trueRange.toFixed(1)} km</strong></span>
+          <span class="vc-metric-pair mono">${
             charge.isCharging
-              ? `CHG: <strong>${Math.abs(livePower).toFixed(1)} kW</strong>`
+              ? `Charging <strong>${Math.abs(livePower).toFixed(1)} kW</strong>`
               : `${liveSpeed.toFixed(0)} km/h &middot; ${livePower.toFixed(1)} kW`
           }</span>
         </div>
@@ -1019,9 +1019,9 @@
       const row = document.createElement('div');
       row.className = `alert-item alert-${item.level}`;
       row.innerHTML = `
-        <div class="alert-item-top mono">
-          <span class="alert-asset">${item.asset_id} // ${item.make_model || ''}</span>
-          <span class="alert-tags-right">
+        <div class="alert-item-top">
+          <span class="alert-asset"><span class="mono">${item.asset_id}</span> &middot; ${item.make_model || ''}</span>
+          <span class="alert-tags-right mono">
             ${repeatBadgeHtml}
             <span class="alert-level-tag ${item.level}">${item.level}</span>
           </span>
