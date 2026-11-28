@@ -7,17 +7,21 @@
   const vehicles = new Map();        // asset_id -> latest enriched telemetry
   const vehicleHistory = new Map();  // asset_id -> Array<{ timeLabel, soc, powerKw }> (max 30)
   const vehicleMarkers = new Map();  // asset_id -> Leaflet marker
-  const chargerMarkers = new Map();  // station_id -> Leaflet marker
+  const bmsPersistence = new Map();  // asset_id -> { temp: MetricPersistenceState, imbalance: MetricPersistenceState }
 
-  let chargingStations = [];
   let alertFeedItems = [];
   let selectedAssetId = null;
   let activeFilter = 'ALL';
   let currentMockMode = true;
-  let nearestChargerLine = null;
   let telemetryChart = null;
 
   const MAX_HISTORY_POINTS = 30;
+  const PERSISTENCE_TICKS = 2;
+  const TEMP_WARN_C = 42;
+  const TEMP_CRIT_C = 45;
+  const IMB_WARN_MV = 58;
+  const IMB_CRIT_MV = 65;
+
   const BENGALURU_CENTER = [12.9820, 77.6020];
   const DEFAULT_ZOOM = 12;
 
@@ -29,8 +33,54 @@
 
   // -------------------------------------------------------------------------
   // Frontend Display Logic: Separate BMS Health (Safety) from Battery SoC
+  // With 3-Consecutive-Message Persistence per Vehicle per Metric
   // -------------------------------------------------------------------------
-  function evaluateBmsHealth(v) {
+  function createMetricPersistenceState() {
+    return {
+      critStreak: 0,
+      warnOrCritStreak: 0,
+      warnOnlyStreak: 0,
+      healthyStreak: 0,
+      confirmedLevel: 'HEALTHY'
+    };
+  }
+
+  function stepMetricPersistence(mState, rawVal, warnThreshold, critThreshold) {
+    if (rawVal >= critThreshold) {
+      mState.critStreak += 1;
+      mState.warnOrCritStreak += 1;
+      mState.warnOnlyStreak = 0;
+      mState.healthyStreak = 0;
+    } else if (rawVal >= warnThreshold) {
+      mState.critStreak = 0;
+      mState.warnOrCritStreak += 1;
+      mState.warnOnlyStreak += 1;
+      mState.healthyStreak = 0;
+    } else {
+      mState.critStreak = 0;
+      mState.warnOrCritStreak = 0;
+      mState.warnOnlyStreak = 0;
+      mState.healthyStreak += 1;
+    }
+
+    if (mState.critStreak >= PERSISTENCE_TICKS) {
+      mState.confirmedLevel = 'CRITICAL';
+    } else if (mState.warnOrCritStreak >= PERSISTENCE_TICKS) {
+      if (mState.confirmedLevel === 'CRITICAL') {
+        if (mState.warnOnlyStreak >= PERSISTENCE_TICKS) {
+          mState.confirmedLevel = 'WARNING';
+        }
+      } else {
+        mState.confirmedLevel = 'WARNING';
+      }
+    } else if (mState.healthyStreak >= PERSISTENCE_TICKS) {
+      mState.confirmedLevel = 'HEALTHY';
+    }
+
+    return mState.confirmedLevel;
+  }
+
+  function getVehicleMetrics(v) {
     const bat = v?.battery || {};
     const tempMax = Number(bat.battery_temp_max_c ?? 0);
     const fallbackImb =
@@ -38,21 +88,25 @@
     const imbalanceMv = Number(
       v?.cell_imbalance_mv ?? v?.intelligence?.cell_imbalance_mv ?? fallbackImb
     );
+    return { tempMax, imbalanceMv };
+  }
 
-    const isCritTemp = tempMax >= 48;
-    const isWarnTemp = tempMax >= 43;
-    const isCritImb = imbalanceMv >= 60;
-    const isWarnImb = imbalanceMv >= 45;
+  function evaluateBmsHealth(v) {
+    const { tempMax, imbalanceMv } = getVehicleMetrics(v);
+    const pState = v?.asset_id ? bmsPersistence.get(v.asset_id) : null;
+
+    const tempLevel = pState ? pState.temp.confirmedLevel : 'HEALTHY';
+    const imbLevel = pState ? pState.imbalance.confirmedLevel : 'HEALTHY';
 
     let status = 'HEALTHY';
-    if (isCritTemp || isCritImb) {
+    if (tempLevel === 'CRITICAL' || imbLevel === 'CRITICAL') {
       status = 'CRITICAL';
-    } else if (isWarnTemp || isWarnImb) {
+    } else if (tempLevel === 'WARNING' || imbLevel === 'WARNING') {
       status = 'WARNING';
     }
 
-    const hasTempIssue = isCritTemp || isWarnTemp;
-    const hasImbIssue = isCritImb || isWarnImb;
+    const hasTempIssue = tempLevel !== 'HEALTHY';
+    const hasImbIssue = imbLevel !== 'HEALTHY';
     let cause = '';
     if (hasTempIssue && hasImbIssue) {
       cause = 'Temp + Imbalance';
@@ -66,6 +120,8 @@
       status,
       cause,
       color: STATUS_COLORS[status] || STATUS_COLORS.HEALTHY,
+      tempLevel,
+      imbLevel,
       tempMax,
       imbalanceMv
     };
@@ -78,6 +134,18 @@
       ? Number(prevVehicle.battery?.state_of_charge_pct)
       : undefined;
     v._prevSoc = Number.isFinite(prevSoc) ? prevSoc : undefined;
+
+    if (!bmsPersistence.has(v.asset_id)) {
+      bmsPersistence.set(v.asset_id, {
+        temp: createMetricPersistenceState(),
+        imbalance: createMetricPersistenceState()
+      });
+    }
+    const pState = bmsPersistence.get(v.asset_id);
+    const { tempMax, imbalanceMv } = getVehicleMetrics(v);
+    stepMetricPersistence(pState.temp, tempMax, TEMP_WARN_C, TEMP_CRIT_C);
+    stepMetricPersistence(pState.imbalance, imbalanceMv, IMB_WARN_MV, IMB_CRIT_MV);
+
     vehicles.set(v.asset_id, v);
   }
 
@@ -159,7 +227,6 @@
   const elInspectorPanel = document.getElementById('inspector-panel');
   const elCloseInspectorBtn = document.getElementById('close-inspector-btn');
   const elResetMapBtn = document.getElementById('reset-map-btn');
-  const elFocusRouteBtn = document.getElementById('focus-route-btn');
 
   // -------------------------------------------------------------------------
   // Initialize Full-Screen Dark Leaflet Map Centered on Bengaluru
@@ -288,43 +355,6 @@
   initSparklineChart();
 
   // -------------------------------------------------------------------------
-  // Render Charging Station Markers on Map
-  // -------------------------------------------------------------------------
-  function renderChargingStations(stations) {
-    chargingStations = stations || [];
-    for (const st of chargingStations) {
-      if (chargerMarkers.has(st.station_id)) continue;
-
-      const iconHtml = `
-        <div class="charger-marker-pin" title="${st.name}">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
-            <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
-          </svg>
-        </div>
-      `;
-
-      const icon = L.divIcon({
-        className: 'custom-charger-icon',
-        html: iconHtml,
-        iconSize: [26, 26],
-        iconAnchor: [13, 13]
-      });
-
-      const marker = L.marker([st.latitude, st.longitude], { icon }).addTo(map);
-      marker.bindTooltip(
-        `<div><strong>${st.station_id}</strong> // ${st.name}</div><div>Max Output: ${st.max_kw} kW (${st.connectors || 'CCS2'})</div>`,
-        {
-          direction: 'top',
-          offset: [0, -14],
-          className: 'voltpulse-tooltip'
-        }
-      );
-
-      chargerMarkers.set(st.station_id, marker);
-    }
-  }
-
-  // -------------------------------------------------------------------------
   // Vehicle Map Marker Creation & Smooth Updates
   // -------------------------------------------------------------------------
   function buildVehicleMarkerIcon(v, isSelected) {
@@ -374,52 +404,6 @@
         selectVehicle(v.asset_id);
       });
       vehicleMarkers.set(v.asset_id, marker);
-    }
-  }
-
-  // -------------------------------------------------------------------------
-  // Dashed Line Vector from Selected Vehicle to Nearest Charging Station
-  // Only drawn when the vehicle is NOT charging and has low battery (SoC <= 25%)
-  // -------------------------------------------------------------------------
-  function updateNearestChargerLine() {
-    if (!selectedAssetId || !vehicles.has(selectedAssetId)) {
-      if (nearestChargerLine) {
-        map.removeLayer(nearestChargerLine);
-        nearestChargerLine = null;
-      }
-      return;
-    }
-
-    const v = vehicles.get(selectedAssetId);
-    const charge = evaluateBatteryCharge(v);
-    const charger = v.nearest_charger || v.intelligence?.nearest_charger;
-
-    // Only draw dashed line when vehicle is NOT charging and has low SoC (<= 25%)
-    if (charge.isCharging || charge.soc > 25 || !charger || !v.location) {
-      if (nearestChargerLine) {
-        map.removeLayer(nearestChargerLine);
-        nearestChargerLine = null;
-      }
-      return;
-    }
-
-    const latlngs = [
-      [Number(v.location.latitude), Number(v.location.longitude)],
-      [Number(charger.latitude), Number(charger.longitude)]
-    ];
-
-    const lineColor = charge.color || '#f59e0b';
-
-    if (nearestChargerLine) {
-      nearestChargerLine.setLatLngs(latlngs);
-      nearestChargerLine.setStyle({ color: lineColor });
-    } else {
-      nearestChargerLine = L.polyline(latlngs, {
-        color: lineColor,
-        weight: 2.5,
-        opacity: 0.9,
-        dashArray: '7, 7'
-      }).addTo(map);
     }
   }
 
@@ -622,72 +606,53 @@
   });
 
   // -------------------------------------------------------------------------
-  // Left Sidebar: Real-Time Alert Feed (BMS Safety Faults Only, Deduplicated)
+  // Left Sidebar: Real-Time Alert Feed (3-Tick Persisted BMS Faults, Deduplicated by Vehicle + Metric)
   // -------------------------------------------------------------------------
-  function isSocAlert(item) {
-    if (!item) return true;
-    const code = String(item.code || '').toUpperCase();
-    const msg = String(item.message || '').toUpperCase();
-    return (
-      code === 'LOW_SOC_WARNING' ||
-      code === 'LOW_SOC_CRITICAL' ||
-      code.includes('SOC') ||
-      msg.includes('SOC') ||
-      msg.includes('STATE OF CHARGE')
-    );
-  }
-
   function extractBmsSafetyAlerts(v) {
     const bms = evaluateBmsHealth(v);
-    const rawAlerts = (v?.alerts || v?.intelligence?.alerts || []).filter(
-      (a) => !isSocAlert(a)
-    );
+    const persistedAlerts = [];
 
-    const byCode = new Map();
-    for (const a of rawAlerts) {
-      byCode.set(a.code, {
-        level: a.level,
-        code: a.code,
-        message: a.message
-      });
-    }
-
-    // Ensure telemetry-derived BMS safety faults (Temp & Cell Imbalance Warning/Critical) are captured
-    if (bms.tempMax >= 48) {
-      byCode.set('THERMAL_RUNAWAY_RISK', {
+    // Only emit an alert when the 3-consecutive-message persistence check has confirmed WARNING or CRITICAL
+    if (bms.tempLevel === 'CRITICAL') {
+      persistedAlerts.push({
+        metric: 'TEMP',
         level: 'CRITICAL',
         code: 'THERMAL_RUNAWAY_RISK',
-        message: `Critical Pack Temp (${bms.tempMax.toFixed(1)}°C >= 48°C)`
+        message: `Critical Pack Temp (${bms.tempMax.toFixed(1)}°C >= ${TEMP_CRIT_C}°C)`
       });
-    } else if (bms.tempMax >= 43) {
-      byCode.set('HIGH_TEMP_WARNING', {
+    } else if (bms.tempLevel === 'WARNING') {
+      persistedAlerts.push({
+        metric: 'TEMP',
         level: 'WARNING',
         code: 'HIGH_TEMP_WARNING',
-        message: `Elevated Pack Temp (${bms.tempMax.toFixed(1)}°C >= 43°C)`
+        message: `Elevated Pack Temp (${bms.tempMax.toFixed(1)}°C >= ${TEMP_WARN_C}°C)`
       });
     }
 
-    if (bms.imbalanceMv >= 60) {
-      byCode.set('CELL_IMBALANCE_CRITICAL', {
+    if (bms.imbLevel === 'CRITICAL') {
+      persistedAlerts.push({
+        metric: 'CELL_IMBALANCE',
         level: 'CRITICAL',
         code: 'CELL_IMBALANCE_CRITICAL',
-        message: `High Cell Imbalance (${bms.imbalanceMv.toFixed(0)} mV >= 60 mV)`
+        message: `High Cell Imbalance (${bms.imbalanceMv.toFixed(0)} mV >= ${IMB_CRIT_MV} mV)`
       });
-    } else if (bms.imbalanceMv >= 45) {
-      byCode.set('CELL_IMBALANCE_WARNING', {
+    } else if (bms.imbLevel === 'WARNING') {
+      persistedAlerts.push({
+        metric: 'CELL_IMBALANCE',
         level: 'WARNING',
         code: 'CELL_IMBALANCE_WARNING',
-        message: `Elevated Cell Imbalance (${bms.imbalanceMv.toFixed(0)} mV >= 45 mV)`
+        message: `Elevated Cell Imbalance (${bms.imbalanceMv.toFixed(0)} mV >= ${IMB_WARN_MV} mV)`
       });
     }
 
-    return Array.from(byCode.values());
+    return persistedAlerts;
   }
 
-  function upsertAlertFeedEntry({ asset_id, make_model, level, code, message, timestamp }) {
-    if (!asset_id || !code || isSocAlert({ code, message })) return false;
+  function upsertAlertFeedEntry({ asset_id, metric, make_model, level, code, message, timestamp }) {
+    if (!asset_id || !metric) return false;
 
-    const key = `${asset_id}_${code}`;
+    // Key by Vehicle + Metric (${asset_id}_CELL_IMBALANCE or ${asset_id}_TEMP)
+    const key = `${asset_id}_${metric}`;
     const existingIdx = alertFeedItems.findIndex((item) => item.key === key);
     let repeatCount = 1;
 
@@ -699,6 +664,7 @@
     alertFeedItems.unshift({
       key,
       asset_id,
+      metric,
       make_model: make_model || '',
       level,
       code,
@@ -721,6 +687,7 @@
     for (const item of safetyAlerts) {
       const updated = upsertAlertFeedEntry({
         asset_id: v.asset_id,
+        metric: item.metric,
         make_model: v.make_model,
         level: item.level,
         code: item.code,
@@ -765,7 +732,7 @@
           </span>
         </div>
         <div class="alert-msg">${item.message}</div>
-        <div class="alert-time mono">${timeStr} &middot; ${item.code}</div>
+        <div class="alert-time mono">${timeStr} &middot; ${item.key}</div>
       `;
       row.addEventListener('click', () => {
         selectVehicle(item.asset_id);
@@ -793,7 +760,6 @@
     }
     renderFleetList();
     updateInspectorPanel();
-    updateNearestChargerLine();
 
     const v = vehicles.get(assetId);
     if (v && v.location) {
@@ -808,10 +774,6 @@
     selectedAssetId = null;
     elInspectorPanel.classList.remove('open');
     elInspectorPanel.setAttribute('aria-hidden', 'true');
-    if (nearestChargerLine) {
-      map.removeLayer(nearestChargerLine);
-      nearestChargerLine = null;
-    }
     for (const v of vehicles.values()) {
       updateVehicleMarker(v);
     }
@@ -820,26 +782,12 @@
 
   elCloseInspectorBtn.addEventListener('click', closeInspector);
 
-  elFocusRouteBtn.addEventListener('click', () => {
-    if (!selectedAssetId || !vehicles.has(selectedAssetId)) return;
-    const v = vehicles.get(selectedAssetId);
-    const charger = v.nearest_charger || v.intelligence?.nearest_charger;
-    if (!v.location || !charger) return;
-
-    const bounds = L.latLngBounds(
-      [Number(v.location.latitude), Number(v.location.longitude)],
-      [Number(charger.latitude), Number(charger.longitude)]
-    );
-    map.fitBounds(bounds.pad(0.35), { animate: true, duration: 0.6 });
-  });
-
   function updateInspectorPanel() {
     if (!selectedAssetId || !vehicles.has(selectedAssetId)) return;
 
     const v = vehicles.get(selectedAssetId);
     const bat = v.battery || {};
     const cool = v.cooling || {};
-    const chg = v.charging || {};
     const eng = v.energy || {};
     const intel = v.intelligence || {};
 
@@ -955,12 +903,12 @@
 
     const elTemp = document.getElementById('insp-temp');
     elTemp.textContent = `${tempAvg.toFixed(1)}°C / ${tempMax.toFixed(1)}°C`;
-    elTemp.style.color = tempMax >= 48 ? '#ef4444' : tempMax >= 43 ? '#f59e0b' : '#f1f5f9';
+    elTemp.style.color = tempMax >= TEMP_CRIT_C ? '#ef4444' : tempMax >= TEMP_WARN_C ? '#f59e0b' : '#f1f5f9';
     document.getElementById('insp-temp-min').textContent = `Min: ${tempMin.toFixed(1)}°C`;
 
     const elImbalance = document.getElementById('insp-imbalance');
     elImbalance.textContent = `${imbalanceMv.toFixed(1)} mV`;
-    elImbalance.style.color = imbalanceMv >= 60 ? '#ef4444' : imbalanceMv >= 45 ? '#f59e0b' : '#f1f5f9';
+    elImbalance.style.color = imbalanceMv >= IMB_CRIT_MV ? '#ef4444' : imbalanceMv >= IMB_WARN_MV ? '#f59e0b' : '#f1f5f9';
     document.getElementById('insp-cell-voltages').textContent = `${cellMin.toFixed(3)}V – ${cellMax.toFixed(3)}V`;
 
     document.getElementById('insp-cooling-delta').textContent = `${coolingDelta >= 0 ? '+' : ''}${coolingDelta.toFixed(2)}°C`;
@@ -975,28 +923,6 @@
     document.getElementById('insp-voltage-current').textContent = `${Number(
       bat.battery_voltage ?? 0
     ).toFixed(1)}V @ ${Number(bat.battery_current_amp ?? 0).toFixed(1)}A`;
-
-    // 4. Nearest Charging Station Card
-    const nearest = v.nearest_charger || intel.nearest_charger;
-    if (nearest) {
-      document.getElementById('insp-charger-id').textContent = nearest.station_id;
-      document.getElementById('insp-charger-name').textContent = nearest.name;
-      document.getElementById('insp-charger-meta').textContent = `${nearest.max_kw} kW Max // ${
-        nearest.area || 'Bengaluru'
-      }`;
-      document.getElementById('insp-charger-dist').textContent = `${Number(
-        nearest.distance_km ?? 0
-      ).toFixed(2)} km`;
-
-      const arrivalSoc = Number(nearest.estimated_arrival_soc_pct ?? 0);
-      const arrivalEl = document.getElementById('insp-charger-arrival-soc');
-      arrivalEl.textContent = `${arrivalSoc.toFixed(1)}%`;
-      arrivalEl.style.color = arrivalSoc <= 12 ? '#ef4444' : arrivalSoc <= 22 ? '#f59e0b' : '#10b981';
-    }
-
-    document.getElementById('insp-connector-status').textContent = String(
-      chg.charging_connector_status || 'disconnected'
-    ).toUpperCase();
   }
 
   // -------------------------------------------------------------------------
@@ -1013,18 +939,9 @@
 
         if (msg.type === 'init') {
           updateConnectionBadge(msg.mode, msg.mock_mode, msg.kafka_connected);
-          renderChargingStations(msg.charging_stations || []);
 
           alertFeedItems = [];
-          if (Array.isArray(msg.alerts)) {
-            // Process from oldest to newest so deduplicated counts and ordering are accurate
-            for (let i = msg.alerts.length - 1; i >= 0; i--) {
-              const a = msg.alerts[i];
-              if (!isSocAlert(a)) {
-                upsertAlertFeedEntry(a);
-              }
-            }
-          }
+          bmsPersistence.clear();
 
           if (Array.isArray(msg.vehicles)) {
             for (const v of msg.vehicles) {
@@ -1035,7 +952,6 @@
             }
             updateTopKpis();
             renderFleetList();
-            // Auto-select EV_041 on initial load so the user sees the inspector & charger route right away
             if (!selectedAssetId && vehicles.has('EV_041')) {
               selectVehicle('EV_041');
             }
@@ -1052,7 +968,6 @@
 
           if (selectedAssetId === v.asset_id) {
             updateInspectorPanel();
-            updateNearestChargerLine();
           }
         } else if (msg.type === 'mode_status') {
           updateConnectionBadge(msg.mode, msg.mock_mode, msg.kafka_connected);
