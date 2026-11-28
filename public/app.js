@@ -14,6 +14,9 @@
   let alertFeedItems = [];
   let currentView = 'map';           // 'map' | 'diagnostics' | 'alerts'
   let selectedAssetId = 'EV_041';
+  let isDriverAppMode = false;
+  let driverAssetId = 'EV_041';
+  let activeWs = null;
   let quickDrawerOpen = false;
   let activeFilter = 'ALL';
   let activeAlertSeverityFilter = 'ALL';
@@ -1291,6 +1294,15 @@
       causeEl.classList.add('hidden');
     }
 
+    const diagNotifyBtn = document.getElementById('diag-notify-driver-btn');
+    if (diagNotifyBtn) {
+      if (status === 'WARNING' || status === 'CRITICAL') {
+        diagNotifyBtn.classList.remove('hidden');
+      } else {
+        diagNotifyBtn.classList.add('hidden');
+      }
+    }
+
     const inspBatteryIconEl = document.getElementById('insp-battery-icon');
     const inspSocValEl = document.getElementById('insp-soc-val');
     inspBatteryIconEl.innerHTML = buildBatterySvg(charge.soc, charge.isCharging, false);
@@ -1606,6 +1618,9 @@
         </div>
         <div class="alert-time mono">${timeStr}</div>
         <div class="alert-actions-cell">
+          <button type="button" class="alert-action-btn notify-action" data-action="notify">
+            Notify Driver
+          </button>
           <button type="button" class="alert-action-btn ${item.acknowledged ? 'ack-active' : ''}" data-action="ack">
             ${item.acknowledged ? 'Acknowledged' : 'Acknowledge'}
           </button>
@@ -1614,6 +1629,12 @@
           </button>
         </div>
       `;
+
+      const notifyBtn = row.querySelector('[data-action="notify"]');
+      notifyBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        dispatchDriverAlertForFault(item.asset_id, item.metric, item.level, notifyBtn);
+      });
 
       const ackBtn = row.querySelector('[data-action="ack"]');
       ackBtn.addEventListener('click', (e) => {
@@ -1659,12 +1680,296 @@
   });
 
   // -------------------------------------------------------------------------
+  // Fleet-to-Driver Notification Bridge & Mobile Driver App View
+  // -------------------------------------------------------------------------
+  function buildDriverGuidanceForVehicle(v, preferredMetric) {
+    const bms = evaluateBmsHealth(v);
+    const hasTemp =
+      preferredMetric === 'TEMP' ||
+      (!preferredMetric && bms.tempLevel !== 'HEALTHY');
+    const hasImb =
+      preferredMetric === 'CELL_IMBALANCE' ||
+      (!preferredMetric && bms.imbLevel !== 'HEALTHY');
+
+    if (hasTemp && hasImb) {
+      return {
+        severity: bms.status === 'HEALTHY' ? 'WARNING' : bms.status,
+        title: 'High Pack Temp & Cell Imbalance Advisory',
+        message: `Pack temperature is ${bms.tempMax.toFixed(1)}°C with ${bms.imbalanceMv.toFixed(0)} mV cell imbalance. Reduce highway speed to allow cooling, avoid DC fast charging, and schedule a service check.`
+      };
+    }
+    if (hasTemp) {
+      const isCrit = bms.tempLevel === 'CRITICAL' || bms.tempMax >= TEMP_CRIT_C;
+      return {
+        severity: isCrit ? 'CRITICAL' : 'WARNING',
+        title: isCrit
+          ? 'Critical Battery Temperature — Reduce Speed'
+          : 'High Battery Temperature Advisory',
+        message: `Battery pack temperature has reached ${bms.tempMax.toFixed(1)}°C. Reduce highway speed and aggressive acceleration to allow thermal cooling to stabilize the pack.`
+      };
+    }
+    if (hasImb) {
+      const isCrit = bms.imbLevel === 'CRITICAL' || bms.imbalanceMv >= IMB_CRIT_MV;
+      return {
+        severity: isCrit ? 'CRITICAL' : 'WARNING',
+        title: 'Battery Pack Imbalance Detected',
+        message: `Cell voltage imbalance is ${bms.imbalanceMv.toFixed(0)} mV. Avoid DC fast charging on your next stop and schedule a balanced AC charge and service check.`
+      };
+    }
+    return {
+      severity: 'WARNING',
+      title: 'Fleet Control Safety Advisory',
+      message: 'Please monitor vehicle speed and battery state of charge and follow standard operating limits.'
+    };
+  }
+
+  function dispatchDriverAlertForFault(assetId, metric, fallbackSeverity, buttonEl) {
+    const v = vehicles.get(assetId);
+    const advisory = buildDriverGuidanceForVehicle(v, metric);
+    const payload = {
+      type: 'DRIVER_ALERT',
+      asset_id: assetId,
+      severity: fallbackSeverity || advisory.severity,
+      title: advisory.title,
+      message: advisory.message,
+      timestamp: new Date().toISOString()
+    };
+
+    if (activeWs && activeWs.readyState === WebSocket.OPEN) {
+      activeWs.send(JSON.stringify(payload));
+    }
+
+    if (buttonEl) {
+      const originalText = buttonEl.dataset.origLabel || buttonEl.textContent.trim();
+      buttonEl.dataset.origLabel = originalText;
+      buttonEl.textContent = 'Sent \u2713';
+      buttonEl.classList.add('notify-sent', 'sent');
+      setTimeout(() => {
+        buttonEl.textContent = originalText;
+        buttonEl.classList.remove('notify-sent', 'sent');
+      }, 2000);
+    }
+  }
+
+  const elQdOpenDriverBtn = document.getElementById('qd-open-driver-btn');
+  const elDiagOpenDriverBtn = document.getElementById('diag-open-driver-btn');
+  const elDiagNotifyDriverBtn = document.getElementById('diag-notify-driver-btn');
+
+  function openDriverAppTab(assetId) {
+    const targetId = assetId || selectedAssetId || 'EV_041';
+    window.open(`/driver/${encodeURIComponent(targetId)}`, '_blank');
+  }
+
+  if (elQdOpenDriverBtn) {
+    elQdOpenDriverBtn.addEventListener('click', () => {
+      openDriverAppTab(selectedAssetId);
+    });
+  }
+
+  if (elDiagOpenDriverBtn) {
+    elDiagOpenDriverBtn.addEventListener('click', () => {
+      openDriverAppTab(selectedAssetId);
+    });
+  }
+
+  if (elDiagNotifyDriverBtn) {
+    elDiagNotifyDriverBtn.addEventListener('click', () => {
+      dispatchDriverAlertForFault(selectedAssetId, null, null, elDiagNotifyDriverBtn);
+    });
+  }
+
+  // Driver Mobile App Routing & View Controller
+  const elAppShell = document.querySelector('.app-shell');
+  const elDriverAppShell = document.getElementById('driver-app-shell');
+  const elDriverVehicleSelect = document.getElementById('driver-vehicle-select');
+  const elDriverDispatchBanner = document.getElementById('driver-dispatch-banner');
+  const elDriverDispatchAckBtn = document.getElementById('driver-dispatch-ack-btn');
+
+  function checkAndActivateDriverRoute() {
+    const pathMatch = window.location.pathname.match(/^\/driver(?:\/([A-Za-z0-9_]+))?/i);
+    const hashMatch = window.location.hash.match(/^#\/driver\/([A-Za-z0-9_]+)/i);
+
+    if (pathMatch || hashMatch) {
+      isDriverAppMode = true;
+      const requestedId = (hashMatch && hashMatch[1]) || (pathMatch && pathMatch[1]) || 'EV_041';
+      driverAssetId = requestedId.toUpperCase();
+      document.body.classList.add('driver-mode');
+      if (elAppShell) elAppShell.classList.add('hidden');
+      if (elDriverAppShell) elDriverAppShell.classList.remove('hidden');
+      if (elDriverVehicleSelect) {
+        elDriverVehicleSelect.value = driverAssetId;
+      }
+      updateDriverAppView();
+    } else if (isDriverAppMode) {
+      isDriverAppMode = false;
+      document.body.classList.remove('driver-mode');
+      if (elDriverAppShell) elDriverAppShell.classList.add('hidden');
+      if (elAppShell) elAppShell.classList.remove('hidden');
+    }
+  }
+
+  if (elDriverVehicleSelect) {
+    elDriverVehicleSelect.addEventListener('change', () => {
+      driverAssetId = elDriverVehicleSelect.value;
+      if (elDriverDispatchBanner) {
+        elDriverDispatchBanner.classList.add('hidden');
+      }
+      if (window.location.pathname.startsWith('/driver')) {
+        window.history.replaceState(null, '', `/driver/${driverAssetId}`);
+      } else if (window.location.hash.startsWith('#/driver/')) {
+        window.location.hash = `#/driver/${driverAssetId}`;
+      }
+      updateDriverAppView();
+    });
+  }
+
+  if (elDriverDispatchAckBtn && elDriverDispatchBanner) {
+    elDriverDispatchAckBtn.addEventListener('click', () => {
+      elDriverDispatchBanner.classList.add('hidden');
+    });
+  }
+
+  window.addEventListener('hashchange', checkAndActivateDriverRoute);
+  checkAndActivateDriverRoute();
+
+  function showDriverDispatchBanner(alertMsg) {
+    if (!isDriverAppMode || !elDriverDispatchBanner) return;
+    if (String(alertMsg.asset_id).toUpperCase() !== driverAssetId) return;
+
+    const sev = String(alertMsg.severity || 'WARNING').toUpperCase();
+    elDriverDispatchBanner.classList.remove('hidden', 'dispatch-WARNING', 'dispatch-CRITICAL');
+    elDriverDispatchBanner.classList.add(`dispatch-${sev}`);
+
+    const timeStr = alertMsg.timestamp
+      ? new Date(alertMsg.timestamp).toTimeString().slice(0, 8)
+      : 'JUST NOW';
+    document.getElementById('driver-dispatch-time').textContent = timeStr;
+    document.getElementById('driver-dispatch-title').textContent =
+      alertMsg.title || 'Fleet Control Safety Advisory';
+    document.getElementById('driver-dispatch-msg').textContent =
+      alertMsg.message || '';
+  }
+
+  function updateDriverAppView() {
+    if (!isDriverAppMode) return;
+    const v = vehicles.get(driverAssetId);
+    if (!v) return;
+
+    const bms = evaluateBmsHealth(v);
+    const charge = evaluateBatteryCharge(v);
+    const runtime = evaluateRuntimeForecast(v);
+    const intel = v.intelligence || {};
+
+    // Header
+    document.getElementById('driver-vehicle-title').textContent = `${v.asset_id} \u00B7 ${
+      v.make_model || 'Electric Vehicle'
+    }`;
+    if (elDriverVehicleSelect && elDriverVehicleSelect.value !== v.asset_id) {
+      elDriverVehicleSelect.value = v.asset_id;
+    }
+
+    // Hero Card: Battery SVG, SoC %, Runtime Forecast, True Range
+    document.getElementById('driver-charge-state-label').textContent = charge.isCharging
+      ? 'Actively Charging'
+      : 'Battery Charge';
+
+    const socEl = document.getElementById('driver-hero-soc');
+    socEl.textContent = `${charge.soc.toFixed(0)}%`;
+    socEl.style.color = charge.color;
+
+    document.getElementById('driver-hero-battery').innerHTML = buildBatterySvg(
+      charge.soc,
+      charge.isCharging,
+      false
+    );
+
+    const barEl = document.getElementById('driver-hero-bar');
+    barEl.style.width = `${Math.min(100, Math.max(0, charge.soc))}%`;
+    barEl.style.background = charge.color;
+
+    const trueRange = Number(v.true_range_km ?? intel.true_range_km ?? 0);
+    document.getElementById('driver-hero-range').innerHTML = `${trueRange.toFixed(1)} <span class="driver-unit">km</span>`;
+
+    document.getElementById('driver-runtime-label').textContent = runtime.isCharging
+      ? `Estimated Time to ${runtime.targetSocPct}%`
+      : 'Estimated Time Remaining';
+    document.getElementById('driver-hero-runtime').textContent = runtime.isCharging
+      ? `${runtime.targetSocPct}% in ${runtime.formattedDuration}`
+      : `${runtime.formattedDuration} left`;
+
+    // Safety Status Banner (Plain Driver Guidance)
+    const safetyCardEl = document.getElementById('driver-safety-card');
+    const safetyTitleEl = document.getElementById('driver-safety-title');
+    const safetyGuidanceEl = document.getElementById('driver-safety-guidance');
+
+    safetyCardEl.classList.remove('safety-healthy', 'safety-warning', 'safety-critical');
+    if (bms.status === 'HEALTHY') {
+      safetyCardEl.classList.add('safety-healthy');
+      safetyTitleEl.textContent = 'All Systems Normal';
+      safetyGuidanceEl.textContent =
+        'Battery temperature and cell balance are within optimal operating limits.';
+    } else {
+      safetyCardEl.classList.add(
+        bms.status === 'CRITICAL' ? 'safety-critical' : 'safety-warning'
+      );
+      if (bms.cause === 'Temp + Imbalance') {
+        safetyTitleEl.textContent = 'High Battery Temp & Pack Imbalance';
+        safetyGuidanceEl.textContent =
+          'High pack temperature and cell voltage drift detected — Reduce highway speed to allow cooling, avoid DC fast charging, and schedule a service check.';
+      } else if (bms.cause === 'High Temp') {
+        safetyTitleEl.textContent = 'High Battery Temperature';
+        safetyGuidanceEl.textContent =
+          'High battery temperature detected — Reduce highway speed and allow cooling.';
+      } else {
+        safetyTitleEl.textContent = 'Battery Pack Imbalance Detected';
+        safetyGuidanceEl.textContent =
+          'Battery pack imbalance detected — Avoid DC fast charging and schedule a service check.';
+      }
+    }
+
+    // Compact Bottom Row: Live Speed & Current Draw/Regen
+    const liveSpeed = Number(v.live_speed_kmh ?? intel.live_speed_kmh ?? 0);
+    const livePower = Number(v.live_power_kw ?? intel.live_power_kw ?? 0);
+
+    document.getElementById('driver-bottom-speed').innerHTML = charge.isCharging
+      ? `0 <span class="driver-unit">km/h</span>`
+      : `${liveSpeed.toFixed(0)} <span class="driver-unit">km/h</span>`;
+    document.getElementById('driver-bottom-speed-sub').textContent = charge.isCharging
+      ? 'Stationary at Charger'
+      : liveSpeed > 2
+        ? 'In Motion'
+        : 'Stationary';
+
+    const powerLabelEl = document.getElementById('driver-power-label');
+    const powerValEl = document.getElementById('driver-bottom-power');
+    const powerSubEl = document.getElementById('driver-bottom-power-sub');
+
+    if (charge.isCharging) {
+      powerLabelEl.textContent = 'Charging Power';
+      powerValEl.innerHTML = `${Math.abs(livePower).toFixed(1)} <span class="driver-unit">kW</span>`;
+      powerValEl.style.color = '#3b82f6';
+      powerSubEl.textContent = 'DC Fast Charge Active';
+    } else if (livePower < 0) {
+      powerLabelEl.textContent = 'Regen Braking';
+      powerValEl.innerHTML = `${livePower.toFixed(1)} <span class="driver-unit">kW</span>`;
+      powerValEl.style.color = '#10b981';
+      powerSubEl.textContent = 'Recovering Energy';
+    } else {
+      powerLabelEl.textContent = 'Current Draw';
+      powerValEl.innerHTML = `+${livePower.toFixed(1)} <span class="driver-unit">kW</span>`;
+      powerValEl.style.color = '#f4f4f5';
+      powerSubEl.textContent = 'Active Discharge';
+    }
+  }
+
+  // -------------------------------------------------------------------------
   // Persistent WebSocket Client with Automatic Reconnect
   // -------------------------------------------------------------------------
   function connectWebSocket() {
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const wsUrl = `${protocol}//${window.location.host}`;
     const ws = new WebSocket(wsUrl);
+    activeWs = ws;
 
     ws.addEventListener('message', (event) => {
       try {
@@ -1691,6 +1996,7 @@
             renderFleetList();
             renderDiagnosticsVehiclePills();
             updateDiagnosticsView();
+            updateDriverAppView();
           }
           renderAlertFeed();
         } else if (msg.type === 'telemetry' && msg.data) {
@@ -1707,6 +2013,11 @@
             if (quickDrawerOpen) updateQuickDrawer();
             if (currentView === 'diagnostics') updateDiagnosticsView();
           }
+          if (isDriverAppMode && driverAssetId === v.asset_id) {
+            updateDriverAppView();
+          }
+        } else if (msg.type === 'DRIVER_ALERT') {
+          showDriverDispatchBanner(msg);
         } else if (msg.type === 'mode_status') {
           updateConnectionBadge(msg.mode, msg.mock_mode, msg.kafka_connected);
         }

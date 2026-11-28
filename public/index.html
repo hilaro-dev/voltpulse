@@ -240,13 +240,23 @@
                 </div>
               </div>
 
-              <button type="button" class="full-diag-btn" id="open-full-diag-btn">
-                <span>Full Diagnostics</span>
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <line x1="5" y1="12" x2="19" y2="12"></line>
-                  <polyline points="12 5 19 12 12 19"></polyline>
-                </svg>
-              </button>
+              <div class="qd-actions-stack">
+                <button type="button" class="full-diag-btn" id="open-full-diag-btn">
+                  <span>Full Diagnostics</span>
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <line x1="5" y1="12" x2="19" y2="12"></line>
+                    <polyline points="12 5 19 12 12 19"></polyline>
+                  </svg>
+                </button>
+                <button type="button" class="open-driver-btn" id="qd-open-driver-btn">
+                  <span>Open Driver App</span>
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
+                    <polyline points="15 3 21 3 21 9"></polyline>
+                    <line x1="10" y1="14" x2="21" y2="3"></line>
+                  </svg>
+                </button>
+              </div>
             </div>
           </aside>
         </section>
@@ -265,24 +275,40 @@
                 </div>
               </div>
 
-              <div class="diag-identity-strip">
-                <div class="inspector-id-row">
-                  <h2 class="inspector-asset-id mono" id="insp-asset-id">EV_041</h2>
-                  <div class="bms-badge-stack">
-                    <span class="status-badge status-healthy mono" id="insp-status-badge">HEALTHY</span>
-                    <span class="bms-cause-sub hidden" id="insp-status-cause"></span>
+              <div class="diag-identity-right">
+                <div class="diag-identity-strip">
+                  <div class="inspector-id-row">
+                    <h2 class="inspector-asset-id mono" id="insp-asset-id">EV_041</h2>
+                    <div class="bms-badge-stack">
+                      <span class="status-badge status-healthy mono" id="insp-status-badge">HEALTHY</span>
+                      <span class="bms-cause-sub hidden" id="insp-status-cause"></span>
+                    </div>
+                    <div class="insp-soc-pill mono" id="insp-soc-pill">
+                      <span class="insp-battery-icon" id="insp-battery-icon"></span>
+                      <span class="insp-soc-val" id="insp-soc-val">82.0%</span>
+                    </div>
                   </div>
-                  <div class="insp-soc-pill mono" id="insp-soc-pill">
-                    <span class="insp-battery-icon" id="insp-battery-icon"></span>
-                    <span class="insp-soc-val" id="insp-soc-val">82.0%</span>
+                  <div class="inspector-sub-row">
+                    <span id="insp-make-model">Tata Nexon EV</span>
+                    <span class="dot-sep">&middot;</span>
+                    <span class="mono" id="insp-device-id">BMS_041</span>
+                    <span class="dot-sep">&middot;</span>
+                    <span class="mono" id="insp-odometer">32,450.2 km</span>
                   </div>
                 </div>
-                <div class="inspector-sub-row">
-                  <span id="insp-make-model">Tata Nexon EV</span>
-                  <span class="dot-sep">&middot;</span>
-                  <span class="mono" id="insp-device-id">BMS_041</span>
-                  <span class="dot-sep">&middot;</span>
-                  <span class="mono" id="insp-odometer">32,450.2 km</span>
+
+                <div class="diag-header-actions">
+                  <button type="button" class="notify-driver-btn hidden" id="diag-notify-driver-btn">
+                    Notify Driver
+                  </button>
+                  <button type="button" class="open-driver-pill-btn" id="diag-open-driver-btn" title="Open mobile Driver App view in a new tab">
+                    <span>Open Driver App</span>
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
+                      <polyline points="15 3 21 3 21 9"></polyline>
+                      <line x1="10" y1="14" x2="21" y2="3"></line>
+                    </svg>
+                  </button>
                 </div>
               </div>
             </div>
@@ -507,6 +533,109 @@
           </div>
         </section>
       </div>
+    </div>
+  </div>
+
+  <!-- =====================================================================
+       MOBILE-FIRST DRIVER APP SHELL (/driver/:asset_id or #/driver/EV_041)
+       ===================================================================== -->
+  <div class="driver-stage hidden" id="driver-app-shell">
+    <div class="driver-phone-frame">
+      <!-- Top Header -->
+      <header class="driver-header">
+        <div class="driver-identity">
+          <div class="driver-live-row">
+            <span class="pulse-dot" id="driver-conn-dot"></span>
+            <span class="driver-kicker">VOLTPULSE DRIVER COMPANION</span>
+          </div>
+          <h1 class="driver-vehicle-title" id="driver-vehicle-title">EV_041 &middot; Tata Nexon EV</h1>
+        </div>
+
+        <div class="driver-switcher-wrap">
+          <label for="driver-vehicle-select" class="sr-only">Switch Vehicle</label>
+          <select id="driver-vehicle-select" class="driver-select mono">
+            <option value="EV_041">EV_041</option>
+            <option value="EV_042">EV_042</option>
+            <option value="EV_043">EV_043</option>
+            <option value="EV_044">EV_044</option>
+            <option value="EV_045">EV_045</option>
+          </select>
+        </div>
+      </header>
+
+      <!-- Live Fleet Dispatch Notification Banner (Hidden until DRIVER_ALERT arrives) -->
+      <div class="driver-dispatch-banner hidden" id="driver-dispatch-banner" role="alert">
+        <div class="driver-dispatch-top">
+          <span class="driver-dispatch-kicker">FLEET CONTROL DISPATCH</span>
+          <span class="driver-dispatch-time mono" id="driver-dispatch-time">NOW</span>
+        </div>
+        <div class="driver-dispatch-title" id="driver-dispatch-title">Safety Advisory</div>
+        <div class="driver-dispatch-msg" id="driver-dispatch-msg">Please reduce speed and monitor battery temperature.</div>
+        <button type="button" class="driver-dispatch-ack-btn" id="driver-dispatch-ack-btn">
+          Got It
+        </button>
+      </div>
+
+      <!-- Main Driver Content -->
+      <main class="driver-body">
+        <!-- Primary Hero Card: Battery SVG, SoC %, Runtime Forecast, True Range -->
+        <section class="driver-hero-card">
+          <div class="driver-hero-top">
+            <div class="driver-soc-block">
+              <span class="driver-section-label" id="driver-charge-state-label">Battery Charge</span>
+              <div class="driver-soc-display">
+                <span class="driver-hero-soc mono" id="driver-hero-soc">82%</span>
+                <span class="driver-hero-battery" id="driver-hero-battery"></span>
+              </div>
+            </div>
+            <div class="driver-range-block">
+              <span class="driver-section-label">True Range</span>
+              <div class="driver-hero-range mono" id="driver-hero-range">200.9 <span class="driver-unit">km</span></div>
+            </div>
+          </div>
+
+          <div class="driver-bar-track">
+            <div class="driver-bar-fill" id="driver-hero-bar" style="width: 82%"></div>
+          </div>
+
+          <div class="driver-hero-footer">
+            <div class="driver-runtime-row">
+              <span class="driver-runtime-label" id="driver-runtime-label">Estimated Time Remaining</span>
+              <span class="driver-runtime-val mono" id="driver-hero-runtime">3h 10m left</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- Safety Status Banner (Plain Driver Guidance) -->
+        <section class="driver-safety-card safety-healthy" id="driver-safety-card">
+          <div class="driver-safety-header">
+            <span class="driver-safety-indicator" id="driver-safety-dot"></span>
+            <h2 class="driver-safety-title" id="driver-safety-title">All Systems Normal</h2>
+          </div>
+          <p class="driver-safety-guidance" id="driver-safety-guidance">
+            Battery temperature and cell balance are within optimal operating limits.
+          </p>
+        </section>
+
+        <!-- Compact Bottom Row: Live Speed & Current Draw/Regen -->
+        <section class="driver-bottom-grid">
+          <div class="driver-stat-card">
+            <span class="driver-section-label">Live Speed</span>
+            <div class="driver-stat-val mono" id="driver-bottom-speed">44 <span class="driver-unit">km/h</span></div>
+            <span class="driver-stat-sub mono" id="driver-bottom-speed-sub">Cruising</span>
+          </div>
+
+          <div class="driver-stat-card">
+            <span class="driver-section-label" id="driver-power-label">Current Draw</span>
+            <div class="driver-stat-val mono" id="driver-bottom-power">10.4 <span class="driver-unit">kW</span></div>
+            <span class="driver-stat-sub mono" id="driver-bottom-power-sub">Active Discharge</span>
+          </div>
+        </section>
+      </main>
+
+      <footer class="driver-footer">
+        <a href="/" class="driver-back-link">Return to Fleet Control Dashboard</a>
+      </footer>
     </div>
   </div>
 

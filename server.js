@@ -903,6 +903,11 @@ app.post('/api/mode', async (req, res) => {
   });
 });
 
+// Serve Driver Mobile App route (/driver/:asset_id and /driver)
+app.get(['/driver', '/driver/:asset_id'], (_req, res) => {
+  res.sendFile(path.join(__dirname, 'public', 'index.html'));
+});
+
 const server = http.createServer(app);
 const wss = new WebSocketServer({ server });
 
@@ -940,6 +945,27 @@ wss.on('connection', (ws) => {
       alerts: recentAlerts
     })
   );
+
+  // Relay DRIVER_ALERT messages from Fleet Manager to all connected Driver App clients
+  ws.on('message', (raw) => {
+    try {
+      const msg = JSON.parse(raw.toString('utf8'));
+      if (msg && msg.type === 'DRIVER_ALERT' && msg.asset_id) {
+        const relayPayload = {
+          type: 'DRIVER_ALERT',
+          asset_id: String(msg.asset_id),
+          severity: String(msg.severity || 'WARNING').toUpperCase(),
+          title: String(msg.title || 'Fleet Control Safety Advisory'),
+          message: String(msg.message || ''),
+          timestamp: msg.timestamp || new Date().toISOString()
+        };
+        console.log(`[DRIVER_ALERT] Relaying dispatch to ${relayPayload.asset_id}: ${relayPayload.title}`);
+        broadcastToClients(relayPayload);
+      }
+    } catch (err) {
+      console.error('[WS] Failed to parse incoming client message:', err.message);
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------
