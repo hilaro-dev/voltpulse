@@ -93,19 +93,15 @@
         <div class="map-legend">
           <div class="legend-item">
             <span class="legend-swatch status-healthy"></span>
-            <span>HEALTHY</span>
-          </div>
-          <div class="legend-item">
-            <span class="legend-swatch status-charging"></span>
-            <span>CHARGING</span>
+            <span>BMS HEALTHY</span>
           </div>
           <div class="legend-item">
             <span class="legend-swatch status-warning"></span>
-            <span>WARNING</span>
+            <span>BMS WARNING</span>
           </div>
           <div class="legend-item">
             <span class="legend-swatch status-critical"></span>
-            <span>CRITICAL</span>
+            <span>BMS CRITICAL</span>
           </div>
           <div class="legend-divider"></div>
           <div class="legend-item">
@@ -157,10 +153,17 @@
       <!-- RIGHT SLIDE-OVER INSPECTOR PANEL -->
       <aside class="inspector-panel" id="inspector-panel" aria-hidden="true">
         <div class="inspector-header">
-          <div>
+          <div class="inspector-title-col">
             <div class="inspector-id-row">
               <h2 class="inspector-asset-id mono" id="insp-asset-id">EV_041</h2>
-              <span class="status-badge status-healthy mono" id="insp-status-badge">HEALTHY</span>
+              <div class="bms-badge-stack">
+                <span class="status-badge status-healthy mono" id="insp-status-badge">HEALTHY</span>
+                <span class="bms-cause-sub hidden" id="insp-status-cause"></span>
+              </div>
+              <div class="insp-soc-pill mono" id="insp-soc-pill">
+                <span class="insp-battery-icon" id="insp-battery-icon"></span>
+                <span class="insp-soc-val" id="insp-soc-val">82.0%</span>
+              </div>
             </div>
             <div class="inspector-sub-row">
               <span id="insp-make-model">Tata Nexon EV</span>

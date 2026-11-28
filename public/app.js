@@ -23,10 +23,100 @@
 
   const STATUS_COLORS = {
     HEALTHY: '#10b981',
-    CHARGING: '#3b82f6',
     WARNING: '#f59e0b',
     CRITICAL: '#ef4444'
   };
+
+  // -------------------------------------------------------------------------
+  // Frontend Display Logic: Separate BMS Health (Safety) from Battery SoC
+  // -------------------------------------------------------------------------
+  function evaluateBmsHealth(v) {
+    const bat = v?.battery || {};
+    const tempMax = Number(bat.battery_temp_max_c ?? 0);
+    const fallbackImb =
+      (Number(bat.cell_voltage_max ?? 0) - Number(bat.cell_voltage_min ?? 0)) * 1000;
+    const imbalanceMv = Number(
+      v?.cell_imbalance_mv ?? v?.intelligence?.cell_imbalance_mv ?? fallbackImb
+    );
+
+    const isCritTemp = tempMax >= 48;
+    const isWarnTemp = tempMax >= 43;
+    const isCritImb = imbalanceMv >= 60;
+    const isWarnImb = imbalanceMv >= 45;
+
+    let status = 'HEALTHY';
+    if (isCritTemp || isCritImb) {
+      status = 'CRITICAL';
+    } else if (isWarnTemp || isWarnImb) {
+      status = 'WARNING';
+    }
+
+    const hasTempIssue = isCritTemp || isWarnTemp;
+    const hasImbIssue = isCritImb || isWarnImb;
+    let cause = '';
+    if (hasTempIssue && hasImbIssue) {
+      cause = 'Temp + Imbalance';
+    } else if (hasTempIssue) {
+      cause = 'High Temp';
+    } else if (hasImbIssue) {
+      cause = 'Cell Imbalance';
+    }
+
+    return {
+      status,
+      cause,
+      color: STATUS_COLORS[status] || STATUS_COLORS.HEALTHY,
+      tempMax,
+      imbalanceMv
+    };
+  }
+
+  function evaluateBatteryCharge(v) {
+    const soc = Number(v?.battery?.state_of_charge_pct ?? 0);
+    const isCharging = Boolean(v?.charging?.is_charging);
+
+    let color = '#10b981'; // Green when SoC > 25%
+    if (soc <= 15) {
+      color = '#ef4444'; // Red near-empty when SoC <= 15%
+    } else if (soc <= 25) {
+      color = '#f59e0b'; // Yellow/amber half-low when SoC is 16%–25%
+    }
+
+    return {
+      soc,
+      isCharging,
+      color
+    };
+  }
+
+  function buildBatterySvg(socPct, isCharging, compact = false) {
+    let color = '#10b981';
+    let fillWidth = Math.max(4.2, Math.min(14.6, (Math.min(100, Math.max(0, socPct)) / 100) * 14.6));
+
+    if (socPct <= 15) {
+      color = '#ef4444';
+      fillWidth = 2.6;
+    } else if (socPct <= 25) {
+      color = '#f59e0b';
+      fillWidth = 6.8;
+    }
+
+    const widthPx = compact ? 16 : 22;
+    const heightPx = compact ? 10 : 13;
+
+    const boltOverlay = isCharging
+      ? `<polygon points="11.7,0.5 6.5,7.4 10.3,7.4 9.1,13.5 14.5,6.6 10.7,6.6" fill="#ffffff" stroke="#070a0f" stroke-width="1.35" stroke-linejoin="round" />`
+      : '';
+
+    return `
+      <svg class="battery-svg-icon" width="${widthPx}" height="${heightPx}" viewBox="0 0 24 14" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+        <rect x="1.2" y="2" width="18.6" height="10" rx="2" fill="#070a0f" stroke="${color}" stroke-width="1.5" />
+        <path d="M20.6 4.7h1.4a0.9 0.9 0 0 1 0.9 0.9v2.8a0.9 0.9 0 0 1-0.9 0.9h-1.4V4.7z" fill="${color}" />
+        <rect x="3.2" y="4" width="${fillWidth.toFixed(1)}" height="6" rx="1" fill="${color}" />
+        ${boltOverlay}
+      </svg>
+    `;
+  }
 
   // -------------------------------------------------------------------------
   // DOM References
@@ -221,26 +311,31 @@
   // Vehicle Map Marker Creation & Smooth Updates
   // -------------------------------------------------------------------------
   function buildVehicleMarkerIcon(v, isSelected) {
-    const status = (v.status || 'HEALTHY').toUpperCase();
-    const color = STATUS_COLORS[status] || STATUS_COLORS.HEALTHY;
+    const bms = evaluateBmsHealth(v);
+    const charge = evaluateBatteryCharge(v);
+    const color = bms.color;
     const shortNum = (v.asset_id || 'EV').replace('EV_', '');
-    const soc = Number(v.battery?.state_of_charge_pct ?? 0).toFixed(0);
+    const socRounded = charge.soc.toFixed(0);
+    const compactBatterySvg = buildBatterySvg(charge.soc, charge.isCharging, true);
 
     const html = `
       <div class="ev-marker-wrapper ${isSelected ? 'selected' : ''}" style="color: ${color}">
-        <div class="ev-marker-label">${v.asset_id} &middot; ${soc}%</div>
         <div class="ev-marker-ring" style="background: ${color}"></div>
         <div class="ev-marker-core" style="border-color: ${color}">
           ${shortNum}
         </div>
+        <div class="ev-marker-battery-pin" title="SoC: ${charge.soc.toFixed(1)}%${charge.isCharging ? ' (Charging)' : ''}">
+          ${compactBatterySvg}
+        </div>
+        <div class="ev-marker-label">${v.asset_id} &middot; ${socRounded}%</div>
       </div>
     `;
 
     return L.divIcon({
       className: 'custom-ev-icon',
       html,
-      iconSize: [36, 36],
-      iconAnchor: [18, 18]
+      iconSize: [40, 40],
+      iconAnchor: [20, 20]
     });
   }
 
@@ -286,7 +381,8 @@
       [Number(charger.latitude), Number(charger.longitude)]
     ];
 
-    const lineColor = STATUS_COLORS[v.status] || '#a855f7';
+    const bms = evaluateBmsHealth(v);
+    const lineColor = bms.color || '#a855f7';
 
     if (nearestChargerLine) {
       nearestChargerLine.setLatLngs(latlngs);
@@ -345,10 +441,11 @@
     for (const v of list) {
       totalSoc += Number(v.battery?.state_of_charge_pct ?? 0);
       totalRegen += Number(v.energy?.regen_energy_kwh ?? 0);
-      if (v.status === 'CRITICAL') {
+      const bms = evaluateBmsHealth(v);
+      if (bms.status === 'CRITICAL') {
         alertVehicles += 1;
         criticalVehicles += 1;
-      } else if (v.status === 'WARNING') {
+      } else if (bms.status === 'WARNING') {
         alertVehicles += 1;
       }
     }
@@ -413,28 +510,39 @@
     elFleetCountPill.textContent = String(sorted.length);
 
     const filtered = sorted.filter((v) => {
+      const bms = evaluateBmsHealth(v);
+      const charge = evaluateBatteryCharge(v);
       if (activeFilter === 'ALL') return true;
-      if (activeFilter === 'HEALTHY') return v.status === 'HEALTHY';
-      if (activeFilter === 'CHARGING') return v.status === 'CHARGING';
-      if (activeFilter === 'ALERT') return v.status === 'WARNING' || v.status === 'CRITICAL';
+      if (activeFilter === 'HEALTHY') return bms.status === 'HEALTHY';
+      if (activeFilter === 'CHARGING') return charge.isCharging;
+      if (activeFilter === 'ALERT') return bms.status === 'WARNING' || bms.status === 'CRITICAL';
       return true;
     });
 
     elFleetList.innerHTML = '';
 
     for (const v of filtered) {
-      const status = (v.status || 'HEALTHY').toUpperCase();
+      const bms = evaluateBmsHealth(v);
+      const charge = evaluateBatteryCharge(v);
+      const status = bms.status;
       const statusClass = `status-${status.toLowerCase()}`;
-      const soc = Number(v.battery?.state_of_charge_pct ?? 0);
+      const soc = charge.soc;
+      const socColor = charge.color;
+      const batteryIconSvg = buildBatterySvg(soc, charge.isCharging, false);
+
       const trueRange = Number(v.true_range_km ?? v.intelligence?.true_range_km ?? 0);
       const livePower = Number(v.live_power_kw ?? v.intelligence?.live_power_kw ?? 0);
       const liveSpeed = Number(v.live_speed_kmh ?? v.intelligence?.live_speed_kmh ?? 0);
-      const barColor = STATUS_COLORS[status] || STATUS_COLORS.HEALTHY;
 
       const card = document.createElement('div');
       card.className = `vehicle-card border-${status} ${
         v.asset_id === selectedAssetId ? 'selected' : ''
       }`;
+
+      const causeSubHtml =
+        status !== 'HEALTHY' && bms.cause
+          ? `<span class="bms-cause-sub">${bms.cause}</span>`
+          : '';
 
       card.innerHTML = `
         <div class="vc-top">
@@ -442,20 +550,26 @@
             <span class="vc-id mono">${v.asset_id}</span>
             <span class="vc-model">${v.make_model || 'Electric Vehicle'}</span>
           </div>
-          <span class="status-badge ${statusClass} mono">${status}</span>
+          <div class="bms-badge-stack">
+            <span class="status-badge ${statusClass} mono">${status}</span>
+            ${causeSubHtml}
+          </div>
         </div>
 
         <div class="vc-soc-row">
           <div class="soc-bar-track">
-            <div class="soc-bar-fill" style="width: ${Math.min(100, Math.max(0, soc))}%; background: ${barColor}"></div>
+            <div class="soc-bar-fill" style="width: ${Math.min(100, Math.max(0, soc))}%; background: ${socColor}"></div>
           </div>
-          <span class="vc-soc-text mono" style="color: ${barColor}">${soc.toFixed(1)}%</span>
+          <div class="vc-soc-readout">
+            <span class="battery-svg-wrap">${batteryIconSvg}</span>
+            <span class="vc-soc-text mono" style="color: ${socColor}">${soc.toFixed(1)}%</span>
+          </div>
         </div>
 
         <div class="vc-bottom mono">
           <span class="vc-metric-pair">TRUE RANGE: <strong>${trueRange.toFixed(1)} km</strong></span>
           <span class="vc-metric-pair">${
-            v.charging?.is_charging
+            charge.isCharging
               ? `CHG: <strong>${Math.abs(livePower).toFixed(1)} kW</strong>`
               : `${liveSpeed.toFixed(0)} km/h &middot; ${livePower.toFixed(1)} kW`
           }</span>
@@ -621,14 +735,31 @@
     const eng = v.energy || {};
     const intel = v.intelligence || {};
 
-    const status = (v.status || 'HEALTHY').toUpperCase();
+    const bms = evaluateBmsHealth(v);
+    const charge = evaluateBatteryCharge(v);
+    const status = bms.status;
     const statusClass = `status-${status.toLowerCase()}`;
 
-    // Header
+    // Header: Asset ID, Safety-Only BMS Health Badge + Cause Sub-label, and SVG Battery + SoC %
     document.getElementById('insp-asset-id').textContent = v.asset_id;
     const badgeEl = document.getElementById('insp-status-badge');
     badgeEl.textContent = status;
     badgeEl.className = `status-badge ${statusClass} mono`;
+
+    const causeEl = document.getElementById('insp-status-cause');
+    if (status !== 'HEALTHY' && bms.cause) {
+      causeEl.textContent = bms.cause;
+      causeEl.classList.remove('hidden');
+    } else {
+      causeEl.textContent = '';
+      causeEl.classList.add('hidden');
+    }
+
+    const inspBatteryIconEl = document.getElementById('insp-battery-icon');
+    const inspSocValEl = document.getElementById('insp-soc-val');
+    inspBatteryIconEl.innerHTML = buildBatterySvg(charge.soc, charge.isCharging, false);
+    inspSocValEl.textContent = `${charge.soc.toFixed(1)}%`;
+    inspSocValEl.style.color = charge.color;
 
     document.getElementById('insp-make-model').textContent = v.make_model || 'Electric Car';
     document.getElementById('insp-device-id').textContent = v.device_id || 'BMS_UNIT';

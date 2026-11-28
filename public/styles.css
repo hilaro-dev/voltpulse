@@ -509,25 +509,52 @@ body {
 
 .vc-top {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
+  gap: 8px;
 }
 
 .vc-id-group {
   display: flex;
   align-items: baseline;
-  gap: 8px;
+  gap: 7px;
+  min-width: 0;
 }
 
 .vc-id {
   font-size: 13px;
   font-weight: 700;
   color: var(--text-primary);
+  flex-shrink: 0;
 }
 
 .vc-model {
   font-size: 11px;
   color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bms-badge-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.inspector-id-row .bms-badge-stack {
+  align-items: flex-start;
+}
+
+.bms-cause-sub {
+  font-size: 9px;
+  font-weight: 500;
+  color: var(--text-muted);
+  letter-spacing: 0.02em;
+  line-height: 1.1;
+  white-space: nowrap;
 }
 
 .status-badge {
@@ -537,6 +564,7 @@ body {
   border-radius: 4px;
   letter-spacing: 0.06em;
   text-transform: uppercase;
+  line-height: 1.2;
 }
 
 .status-badge.status-healthy {
@@ -563,7 +591,7 @@ body {
 .vc-soc-row {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
 }
 
 .soc-bar-track {
@@ -580,11 +608,43 @@ body {
   transition: width 0.35s ease;
 }
 
+.vc-soc-readout {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.battery-svg-wrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 0;
+}
+
 .vc-soc-text {
   font-size: 12px;
   font-weight: 600;
-  min-width: 44px;
+  min-width: 40px;
   text-align: right;
+}
+
+.insp-soc-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: 5px;
+  background: rgba(11, 16, 25, 0.75);
+  border: 1px solid var(--border-subtle);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.insp-battery-icon {
+  display: inline-flex;
+  align-items: center;
+  line-height: 0;
 }
 
 .vc-bottom {
@@ -1033,8 +1093,8 @@ body {
    ------------------------------------------------------------------------- */
 .ev-marker-wrapper {
   position: relative;
-  width: 36px;
-  height: 36px;
+  width: 40px;
+  height: 40px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1042,8 +1102,8 @@ body {
 
 .ev-marker-ring {
   position: absolute;
-  width: 32px;
-  height: 32px;
+  width: 34px;
+  height: 34px;
   border-radius: 50%;
   opacity: 0.35;
   animation: markerPulse 2s infinite ease-out;
@@ -1063,8 +1123,8 @@ body {
 .ev-marker-core {
   position: relative;
   z-index: 2;
-  width: 24px;
-  height: 24px;
+  width: 26px;
+  height: 26px;
   border-radius: 50%;
   background: #0b101b;
   border: 2.5px solid var(--status-healthy);
@@ -1075,18 +1135,35 @@ body {
   font-size: 9px;
   font-weight: 700;
   color: var(--text-primary);
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.7);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.75);
   transition: transform 0.2s ease;
 }
 
 .ev-marker-wrapper.selected .ev-marker-core {
-  transform: scale(1.25);
+  transform: scale(1.22);
   box-shadow: 0 0 14px currentColor;
+}
+
+.ev-marker-battery-pin {
+  position: absolute;
+  top: 0px;
+  right: -4px;
+  z-index: 4;
+  background: rgba(8, 12, 20, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 4px;
+  padding: 1.5px 2.5px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 0;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.85);
+  pointer-events: none;
 }
 
 .ev-marker-label {
   position: absolute;
-  top: -18px;
+  bottom: -16px;
   left: 50%;
   transform: translateX(-50%);
   background: rgba(9, 13, 22, 0.92);
