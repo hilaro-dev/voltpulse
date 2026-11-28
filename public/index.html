@@ -208,6 +208,10 @@
                   <span>True Physics Range</span>
                   <strong class="mono" id="qd-true-range">200.0 km</strong>
                 </div>
+                <div class="qd-soc-sub qd-runtime-row">
+                  <span id="qd-runtime-label">Runtime Forecast</span>
+                  <strong class="mono" id="qd-runtime-est">Est. 3h 10m left</strong>
+                </div>
               </div>
 
               <div class="qd-stats-grid">
@@ -370,6 +374,48 @@
                 </div>
                 <div class="chart-container diag-chart-box">
                   <canvas id="bms-safety-chart"></canvas>
+                </div>
+              </div>
+            </div>
+
+            <!-- Battery Runtime & Depletion Forecast Card -->
+            <div class="insp-card diag-runtime-card">
+              <div class="insp-card-header">
+                <span class="insp-card-title">Battery Runtime &amp; Depletion Forecast</span>
+                <span class="insp-sub-tag mono" id="insp-runtime-mode-tag">DISCHARGE FORECAST</span>
+              </div>
+
+              <div class="diag-runtime-layout">
+                <div class="runtime-primary-tile">
+                  <span class="runtime-primary-label" id="insp-runtime-primary-label">Estimated Time Remaining</span>
+                  <div class="runtime-primary-val mono" id="insp-runtime-primary">3h 12m</div>
+                  <span class="runtime-primary-sub mono" id="insp-runtime-compact-sub">Est. 3h 12m left</span>
+                </div>
+
+                <div class="runtime-breakdown-grid">
+                  <div class="runtime-metric-tile">
+                    <span class="bms-label">Usable Energy</span>
+                    <span class="bms-value mono" id="insp-runtime-kwh">31.88 kWh</span>
+                    <span class="bms-sub mono" id="insp-runtime-kwh-sub">Effective: 31.88 kWh</span>
+                  </div>
+
+                  <div class="runtime-metric-tile">
+                    <span class="bms-label" id="insp-runtime-draw-label">Rolling 60s Avg Draw</span>
+                    <span class="bms-value mono" id="insp-runtime-draw">9.85 kW</span>
+                    <span class="bms-sub mono" id="insp-runtime-draw-sub">30-sample rolling buffer</span>
+                  </div>
+
+                  <div class="runtime-metric-tile">
+                    <span class="bms-label">Thermal Efficiency</span>
+                    <span class="bms-value mono" id="insp-runtime-thermal">100%</span>
+                    <span class="bms-sub mono" id="insp-runtime-thermal-sub">Optimal thermal band</span>
+                  </div>
+
+                  <div class="runtime-metric-tile">
+                    <span class="bms-label" id="insp-runtime-clock-label">Projected Depletion Time</span>
+                    <span class="bms-value mono" id="insp-runtime-clock">~17:00</span>
+                    <span class="bms-sub mono" id="insp-runtime-clock-sub">Local clock horizon</span>
+                  </div>
                 </div>
               </div>
             </div>

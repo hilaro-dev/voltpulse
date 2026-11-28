@@ -8,6 +8,8 @@
   const vehicleHistory = new Map();  // asset_id -> Array<{ timeLabel, soc, powerKw, imbalanceMv, tempMaxC }> (max 60)
   const vehicleMarkers = new Map();  // asset_id -> Leaflet marker
   const bmsPersistence = new Map();  // asset_id -> { temp: MetricPersistenceState, imbalance: MetricPersistenceState }
+  const activeDischargeBuffers = new Map(); // asset_id -> Array<number> (rolling 30-sample active discharge kW > 0.5)
+  const activeChargeBuffers = new Map();    // asset_id -> Array<number> (rolling 30-sample active charge kW > 0.5)
 
   let alertFeedItems = [];
   let currentView = 'map';           // 'map' | 'diagnostics' | 'alerts'
@@ -173,6 +175,147 @@
     stepMetricPersistence(pState.imbalance, imbalanceMv, IMB_WARN_MV, IMB_CRIT_MV);
 
     vehicles.set(v.asset_id, v);
+
+    // Update rolling 30-sample (60-second) active discharge / charge power buffers
+    const charge = evaluateBatteryCharge(v);
+    const rawPowerKw = Number(
+      v?.live_power_kw ?? v?.intelligence?.live_power_kw ?? 0
+    );
+
+    if (charge.isCharging) {
+      const chgPowerKw =
+        Math.abs(rawPowerKw) > 0.5
+          ? Math.abs(rawPowerKw)
+          : Number(v?.charging?.charging_power_kw ?? 0);
+      if (chgPowerKw > 0.5) {
+        if (!activeChargeBuffers.has(v.asset_id)) {
+          activeChargeBuffers.set(v.asset_id, []);
+        }
+        const chgBuf = activeChargeBuffers.get(v.asset_id);
+        chgBuf.push(chgPowerKw);
+        if (chgBuf.length > MAX_HISTORY_POINTS) {
+          chgBuf.shift();
+        }
+      }
+    } else if (rawPowerKw > 0.5) {
+      if (!activeDischargeBuffers.has(v.asset_id)) {
+        activeDischargeBuffers.set(v.asset_id, []);
+      }
+      const disBuf = activeDischargeBuffers.get(v.asset_id);
+      disBuf.push(rawPowerKw);
+      if (disBuf.length > MAX_HISTORY_POINTS) {
+        disBuf.shift();
+      }
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Physics-Based Time-to-Empty (TTE) & Time-to-Full (TTF) Prediction Engine
+  // -------------------------------------------------------------------------
+  function formatDurationMinutes(totalMinutes) {
+    const mins = Math.max(1, Math.round(totalMinutes));
+    const h = Math.floor(mins / 60);
+    const m = mins % 60;
+    return h > 0 ? `${h}h ${m}m` : `${m}m`;
+  }
+
+  function formatProjectedClockTime(minutesFromNow, refTimestamp) {
+    const baseMs = refTimestamp ? Date.parse(refTimestamp) || Date.now() : Date.now();
+    const projectedDate = new Date(baseMs + Math.max(1, minutesFromNow) * 60 * 1000);
+    const hh = String(projectedDate.getHours()).padStart(2, '0');
+    const mm = String(projectedDate.getMinutes()).padStart(2, '0');
+    return `~${hh}:${mm}`;
+  }
+
+  function evaluateRuntimeForecast(v) {
+    const bat = v?.battery || {};
+    const socPct = Math.max(0, Math.min(100, Number(bat.state_of_charge_pct ?? 0)));
+    const rawSoh = Number(bat.state_of_health_pct);
+    const sohPct = Number.isFinite(rawSoh) && rawSoh > 0 ? rawSoh : 96;
+    const tempMaxC = Number(bat.battery_temp_max_c ?? 35);
+
+    // Usable remaining energy: (state_of_charge_pct / 100) * (40.5 * (soh_pct / 100))
+    const usablePackCapacityKwh = 40.5 * (sohPct / 100);
+    const remainingKwh = (socPct / 100) * usablePackCapacityKwh;
+
+    // Realistic thermal efficiency factor: 0.92 if battery_temp_max_c > 42 or < 10, else 1.0
+    const thermalFactor = tempMaxC > 42 || tempMaxC < 10 ? 0.92 : 1.0;
+    const effectiveRemainingKwh = remainingKwh * thermalFactor;
+
+    const charge = evaluateBatteryCharge(v);
+    const rawPowerKw = Number(
+      v?.live_power_kw ?? v?.intelligence?.live_power_kw ?? 0
+    );
+
+    if (charge.isCharging) {
+      // Time-to-Full (Time to 80%, or Time to 100% if already >= 80%)
+      const targetSocPct = socPct < 80 ? 80 : 100;
+      const chgBuf = activeChargeBuffers.get(v?.asset_id) || [];
+      let avgChargeKw = 22.0;
+      if (chgBuf.length >= 1) {
+        avgChargeKw = chgBuf.reduce((acc, val) => acc + val, 0) / chgBuf.length;
+      } else if (Math.abs(rawPowerKw) > 0.5) {
+        avgChargeKw = Math.abs(rawPowerKw);
+      } else if (Number(v?.charging?.charging_power_kw) > 0.5) {
+        avgChargeKw = Number(v.charging.charging_power_kw);
+      }
+
+      const deltaSocPct = Math.max(0.2, targetSocPct - socPct);
+      const energyToTargetKwh = (deltaSocPct / 100) * usablePackCapacityKwh;
+      const ttfMinutes = Math.max(
+        1,
+        Math.round((energyToTargetKwh / (avgChargeKw * thermalFactor)) * 60)
+      );
+      const formattedDuration = formatDurationMinutes(ttfMinutes);
+      const compactLabel = `${targetSocPct}% in ${formattedDuration}`;
+      const projectedClock = formatProjectedClockTime(ttfMinutes, v?.timestamp);
+
+      return {
+        isCharging: true,
+        targetSocPct,
+        minutes: ttfMinutes,
+        formattedDuration,
+        compactLabel,
+        remainingKwh,
+        effectiveRemainingKwh,
+        energyToTargetKwh,
+        avgPowerKw: avgChargeKw,
+        sampleCount: chgBuf.length,
+        usedBaselineFallback: false,
+        thermalFactor,
+        projectedClock
+      };
+    }
+
+    // Time-to-Empty (TTE) using rolling 30-sample (60-second) active discharge buffer (> 0.5 kW)
+    const disBuf = activeDischargeBuffers.get(v?.asset_id) || [];
+    const usedBaselineFallback = disBuf.length < 3;
+    const avgDischargeKw = usedBaselineFallback
+      ? 8.5
+      : disBuf.reduce((acc, val) => acc + val, 0) / disBuf.length;
+
+    const tteMinutes = Math.max(
+      1,
+      Math.round(((remainingKwh * thermalFactor) / avgDischargeKw) * 60)
+    );
+    const formattedDuration = formatDurationMinutes(tteMinutes);
+    const compactLabel = `Est. ${formattedDuration} left`;
+    const projectedClock = formatProjectedClockTime(tteMinutes, v?.timestamp);
+
+    return {
+      isCharging: false,
+      targetSocPct: 0,
+      minutes: tteMinutes,
+      formattedDuration,
+      compactLabel,
+      remainingKwh,
+      effectiveRemainingKwh,
+      avgPowerKw: avgDischargeKw,
+      sampleCount: disBuf.length,
+      usedBaselineFallback,
+      thermalFactor,
+      projectedClock
+    };
   }
 
   function evaluateBatteryCharge(v) {
@@ -908,8 +1051,7 @@
       const batteryIconSvg = buildBatterySvg(soc, charge.isCharging, false);
 
       const trueRange = Number(v.true_range_km ?? v.intelligence?.true_range_km ?? 0);
-      const livePower = Number(v.live_power_kw ?? v.intelligence?.live_power_kw ?? 0);
-      const liveSpeed = Number(v.live_speed_kmh ?? v.intelligence?.live_speed_kmh ?? 0);
+      const runtime = evaluateRuntimeForecast(v);
 
       const isSelected = v.asset_id === selectedAssetId && quickDrawerOpen;
       const card = document.createElement('div');
@@ -943,12 +1085,8 @@
         </div>
 
         <div class="vc-bottom">
-          <span class="vc-metric-pair">True Range <strong class="mono">${trueRange.toFixed(1)} km</strong></span>
-          <span class="vc-metric-pair mono">${
-            charge.isCharging
-              ? `Charging <strong>${Math.abs(livePower).toFixed(1)} kW</strong>`
-              : `${liveSpeed.toFixed(0)} km/h &middot; ${livePower.toFixed(1)} kW`
-          }</span>
+          <span class="vc-metric-pair">Range <strong class="mono">${trueRange.toFixed(1)} km</strong></span>
+          <span class="vc-metric-pair mono"><strong>${runtime.compactLabel}</strong></span>
         </div>
       `;
 
@@ -1051,6 +1189,12 @@
 
     const trueRange = Number(v.true_range_km ?? intel.true_range_km ?? 0);
     document.getElementById('qd-true-range').textContent = `${trueRange.toFixed(1)} km`;
+
+    const runtime = evaluateRuntimeForecast(v);
+    document.getElementById('qd-runtime-label').textContent = runtime.isCharging
+      ? 'Charge Forecast'
+      : 'Runtime Forecast';
+    document.getElementById('qd-runtime-est').textContent = runtime.compactLabel;
 
     const liveSpeed = Number(v.live_speed_kmh ?? intel.live_speed_kmh ?? 0);
     const livePower = Number(v.live_power_kw ?? intel.live_power_kw ?? 0);
@@ -1227,6 +1371,45 @@
       bmsSafetyChart.data.datasets[1].data = hist.map((h) => h.tempMaxC);
       bmsSafetyChart.update('none');
     }
+
+    // 2B. Battery Runtime & Depletion Forecast Card
+    const runtime = evaluateRuntimeForecast(v);
+    document.getElementById('insp-runtime-mode-tag').textContent = runtime.isCharging
+      ? `CHARGE TO ${runtime.targetSocPct}% FORECAST`
+      : 'DISCHARGE FORECAST';
+    document.getElementById('insp-runtime-primary-label').textContent = runtime.isCharging
+      ? `Estimated Time to ${runtime.targetSocPct}%`
+      : 'Estimated Time Remaining';
+    document.getElementById('insp-runtime-primary').textContent = runtime.formattedDuration;
+    document.getElementById('insp-runtime-compact-sub').textContent = runtime.compactLabel;
+
+    document.getElementById('insp-runtime-kwh').textContent = `${runtime.remainingKwh.toFixed(2)} kWh`;
+    document.getElementById('insp-runtime-kwh-sub').textContent = runtime.isCharging
+      ? `Need +${runtime.energyToTargetKwh.toFixed(2)} kWh to ${runtime.targetSocPct}%`
+      : `Effective: ${runtime.effectiveRemainingKwh.toFixed(2)} kWh`;
+
+    document.getElementById('insp-runtime-draw-label').textContent = runtime.isCharging
+      ? 'Rolling 60s Avg Charge'
+      : 'Rolling 60s Avg Draw';
+    document.getElementById('insp-runtime-draw').textContent = `${runtime.avgPowerKw.toFixed(2)} kW`;
+    document.getElementById('insp-runtime-draw-sub').textContent = runtime.usedBaselineFallback
+      ? 'Baseline urban fallback (8.5 kW)'
+      : `${runtime.sampleCount}-sample rolling window`;
+
+    const thermalPct = Math.round(runtime.thermalFactor * 100);
+    const elRuntimeThermal = document.getElementById('insp-runtime-thermal');
+    elRuntimeThermal.textContent = `${thermalPct}%`;
+    elRuntimeThermal.style.color = runtime.thermalFactor < 1.0 ? '#f59e0b' : '#10b981';
+    document.getElementById('insp-runtime-thermal-sub').textContent =
+      runtime.thermalFactor < 1.0 ? '0.92x thermal penalty (>42°C / <10°C)' : '1.00x optimal window';
+
+    document.getElementById('insp-runtime-clock-label').textContent = runtime.isCharging
+      ? `Projected ${runtime.targetSocPct}% Clock Time`
+      : 'Projected Depletion Clock Time';
+    document.getElementById('insp-runtime-clock').textContent = runtime.projectedClock;
+    document.getElementById('insp-runtime-clock-sub').textContent = runtime.isCharging
+      ? 'Estimated charge completion'
+      : 'At current rolling draw';
 
     // 3. 6 BMS Health & Pack Diagnostics Cards Underneath
     const soh = Number(bat.state_of_health_pct ?? 0);

@@ -1244,6 +1244,67 @@ body {
   height: 220px;
 }
 
+/* Battery Runtime & Depletion Forecast Card */
+.qd-runtime-row {
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 6px;
+  margin-top: 2px;
+}
+
+.diag-runtime-layout {
+  display: grid;
+  grid-template-columns: 260px 1fr;
+  gap: 12px;
+  align-items: stretch;
+}
+
+.runtime-primary-tile {
+  background: var(--bg-subcard);
+  border: 1px solid var(--border-subtle);
+  border-left: 3px solid var(--accent-selected);
+  border-radius: 6px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+}
+
+.runtime-primary-label {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+.runtime-primary-val {
+  font-size: 24px;
+  font-weight: 600;
+  color: var(--text-primary);
+  letter-spacing: -0.02em;
+}
+
+.runtime-primary-sub {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.runtime-breakdown-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 10px;
+}
+
+.runtime-metric-tile {
+  background: var(--bg-subcard);
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  padding: 11px 14px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+}
+
 /* 6 BMS Health & Pack Diagnostics Cards Underneath */
 .bms-grid.diag-bms-grid {
   display: grid;
