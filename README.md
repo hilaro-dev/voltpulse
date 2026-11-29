@@ -1,53 +1,25 @@
-# VoltPulse — Real-Time EV Battery & Charging Intelligence (Configure 2026)
+# VoltPulse — Real-Time EV Fleet Telemetry & BMS Intelligence (Configure 2026)
 
-VoltPulse is a real-time Electric Vehicle (EV) BMS telemetry and charging intelligence platform built for **Configure 2026**. It ingests live EV battery telemetry streams from Kafka / Condense (or an internal Bengaluru 5-vehicle simulator), enriches each message with physics-adjusted range and thermal/cell diagnostics, and broadcasts real-time updates over WebSockets to a dark-mode command center.
+VoltPulse is a real-time Electric Vehicle (EV) fleet telemetry and Battery Management System (BMS) intelligence platform built for **Configure 2026**. It ingests live EV telemetry streams from **Condense / Apache Kafka** (with a built-in Bengaluru 5-vehicle simulator fallback), enriches each message with physics-adjusted range and thermal/cell diagnostics, and broadcasts updates over WebSockets to a multi-view automotive HMI and a Kotlin Android Driver Companion app.
+
+---
+
+## Key Features
+
+- **Multi-View Automotive HMI:**
+  - **Live Map:** Real-time Bengaluru fleet tracking (`EV_041`–`EV_045`) with BMS safety health markers, independent SVG battery charge/charging indicators, and a click-to-inspect summary drawer.
+  - **Vehicle Diagnostics:** Dual-axis 60-sample Chart.js telemetry graphs (SoC & Power; Cell Imbalance & Max Pack Temp), a live **DEMO / OEM** threshold toggle, and a **Battery Runtime & Depletion Forecast (TTE/TTF)** card.
+  - **BMS Safety Incident Log:** Deduplicated alert log with 2-sample persistence filtering, occurrence counters, severity filters, acknowledgement controls, and live **Notify Driver** dispatch.
+- **Decoupled Charge vs. Safety Monitoring:** Routine battery charge (`SoC`) is communicated via dedicated battery icons and runtime forecasts, keeping `WARNING` and `CRITICAL` badges strictly reserved for hardware safety faults (high pack temperature and cell voltage imbalance).
+- **Android Driver Companion App (`driver-app/`):** A Kotlin Android WebView companion app receiving live SoC, Time-to-Empty/Time-to-Full estimates, plain-language safety guidance, and real-time Fleet Control dispatch alerts over WebSocket.
+- **Resilient Kafka Consumer:** Handles graceful disconnects (`SIGINT`/`SIGTERM`) and drops stale offline backlog messages older than 15 seconds on startup so reconnecting only streams real-time telemetry.
 
 ---
 
 ## Quick Start
 
+### 1. Backend & Fleet Dashboard
 ```bash
 npm install
+cp .env.example .env
 npm start
-```
-
-Open `http://localhost:3000` in your browser. By default, `.env` has `MOCK_MODE=true` enabled so the 5 Bengaluru vehicles (`EV_041` to `EV_045`) stream live telemetry every 2 seconds immediately.
-
----
-
-## Configuration (`.env`)
-
-Copy `.env.example` to `.env`:
-
-```env
-PORT=3000
-MOCK_MODE=true
-
-# Kafka / Condense Broker Configuration (SASL_PLAINTEXT with scram-sha-512, no SSL/TLS)
-KAFKA_BOOTSTRAP_SERVER_URL=localhost:9092
-KAFKA_USERNAME=your_kafka_username
-KAFKA_PASSWORD=your_kafka_password
-
-# Topic and Group ID (MUST start with hilaro_ prefix)
-CONSUME_TOPIC=hilaro_ev_enriched
-KAFKA_GROUP_ID=hilaro_voltpulse_group
-```
-
----
-
-## Real-Time Enrichment Pipeline
-
-For every incoming telemetry payload (raw or pre-enriched by a Condense pipeline), VoltPulse computes:
-
-- **Live Power (kW):** `(battery.battery_voltage * battery.battery_current_amp) / 1000`
-- **Live Speed (km/h):** Derived from `Δodometer_km / Δtimestamp` per `asset_id`
-- **Static Range (km):** `(battery.state_of_charge_pct / 100) * battery.battery_capacity_kwh * 6.5`
-- **True Physics-Adjusted Range (km):** Dynamically adjusts static range using live power draw, `state_of_health_pct`, and `battery_temp_avg_c`
-- **Cell Voltage Imbalance (mV):** `(battery.cell_voltage_max - battery.cell_voltage_min) * 1000`
-- **Thermal Cooling Delta (°C):** `cooling.battery_coolant_outlet_temp_c - cooling.battery_coolant_inlet_temp_c`
-- **Alerts & Status Classification:**
-  - `CRITICAL`: `state_of_charge_pct <= 15` OR `battery_temp_max_c >= 48` OR `cell_imbalance_mv >= 60`
-  - `WARNING`: `state_of_charge_pct <= 25` OR `battery_temp_max_c >= 43`
-  - `CHARGING`: `charging.is_charging === true`
-  - `HEALTHY`: Nominal operation
-- **Nearest Charging Station Routing:** Calculates Haversine distance and estimated arrival SoC % across 5 Bengaluru DC fast-charging hubs (`CHARGER_001` to `CHARGER_005`).
